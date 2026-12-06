@@ -8,8 +8,7 @@ export type BackendConfig =
 export type BackendMode = BackendConfig['mode'];
 
 const KEY = 'saan.backend';
-// Demo until the API grows policy endpoints.
-export const DEFAULT_CONFIG: BackendConfig = { mode: 'demo' };
+export const DEFAULT_CONFIG: BackendConfig = { mode: 'remote', baseUrl: '' };
 
 export function loadConfig(): BackendConfig {
 	try {
@@ -42,4 +41,12 @@ export function createBackend(config: BackendConfig): Backend {
 	}
 }
 
-export const getBackend = (): Backend => createBackend(loadConfig());
+// Reuse one instance per config so demo state survives navigation.
+let cached: { key: string; backend: Backend } | null = null;
+
+export function getBackend(): Backend {
+	const config = loadConfig();
+	const key = JSON.stringify(config);
+	if (cached?.key !== key) cached = { key, backend: createBackend(config) };
+	return cached.backend;
+}

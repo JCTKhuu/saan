@@ -14,14 +14,22 @@ Self-hosted insurance policy tracker. Upload policy documents (PDF, .eml/.msg, i
 ## Dev quickstart
 
 ```sh
-cp .env.example .env
-# terminal 1: backend (needs Postgres for anything beyond /api/health)
-cd backend && uv sync && uv run uvicorn saan.main:app --reload
-# terminal 2: frontend (proxies /api to :8000)
-cd frontend && npm install && npm run dev
+cp .env.example .env   # keep SAAN_DATABASE_URL in sync with POSTGRES_USER/PASSWORD/DB; change them together
+cd backend && uv sync && cd ..
+make dev-db        # 1. Postgres on 127.0.0.1:5432 (compose dev override)
+make dev-migrate   # 2. apply migrations (re-run after pulling)
+make dev-api       # 3. API on :8000
+make dev-worker    # 4. job worker (parses uploads; needs tesseract/ghostscript for OCR)
+cd frontend && npm install && npm run dev   # 5. frontend (proxies /api to :8000)
 ```
 
+Run each in its own terminal. `GET /api/health` reports `degraded` with per-service details when the database or worker is down; uploads return 503 if the database is unreachable.
+
 Checks: `make check` (or `backend-check` / `frontend-check`).
+
+## DB tests
+
+DB integration tests are skipped unless `SAAN_TEST_DATABASE_URL` points at a database whose name ends in `_test` (the schema is dropped and rebuilt via Alembic, so never use a real DB). With the dev compose override running (`docker compose --env-file .env -f deploy/compose.yml -f deploy/compose.dev.yml up -d postgres`, which publishes `127.0.0.1:5432`), `make test-db` creates `saan_test` and runs them.
 
 ## Compose quickstart
 

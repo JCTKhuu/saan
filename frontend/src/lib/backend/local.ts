@@ -1,16 +1,16 @@
-import { NotImplementedError, type Backend, type Health, type Policy } from './types';
+import { NotImplementedError, type Backend } from './types';
+
+const no = () => Promise.reject(new NotImplementedError('Local mode'));
 
 // Planned: on-device SQLite plus document parsing.
 export class LocalBackend implements Backend {
-	getHealth(): Promise<Health> {
-		return Promise.reject(new NotImplementedError('Local mode'));
-	}
-
-	listPolicies(): Promise<Policy[]> {
-		return Promise.reject(new NotImplementedError('Local mode'));
-	}
-
-	getPolicy(): Promise<Policy | null> {
-		return Promise.reject(new NotImplementedError('Local mode'));
-	}
+	getHealth = no;
+	listPolicies = no;
+	getPolicy = no;
+	updatePolicy = no;
+	confirmPolicy = no;
+	deletePolicy = no;
+	uploadDocuments = no;
+	getDocument = no;
+	documentFileUrl = () => null;
 }

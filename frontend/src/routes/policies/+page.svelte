@@ -8,6 +8,7 @@
 	import Badge from '#lib/ui/Badge.svelte';
 	import BackendError from '#lib/ui/BackendError.svelte';
 	import Chip from '#lib/ui/Chip.svelte';
+	import NoPolicies from '#lib/ui/NoPolicies.svelte';
 	import EmptyState from '#lib/ui/EmptyState.svelte';
 	import PageHeader from '#lib/ui/PageHeader.svelte';
 	import PolicyIcon from '#lib/ui/PolicyIcon.svelte';
@@ -33,64 +34,70 @@
 {#await policies}
 	<p class="muted" aria-busy="true">Loading your policies…</p>
 {:then list}
-	{@const types = [...new Set(list.map((p) => p.type))]}
-	{@const shown = filterAndSort(list, filter, sort)}
-
-	<div class="toolbar">
-		<div class="chips" role="group" aria-label="Filter by type">
-			<Chip selected={filter === 'all'} onclick={() => (filter = 'all')}>All</Chip>
-			{#each types as t (t)}
-				{@const Icon = POLICY_TYPE_META[t].icon}
-				<Chip selected={filter === t} onclick={() => (filter = t)}>
-					<Icon aria-hidden="true" />{POLICY_TYPE_META[t].label}
-				</Chip>
-			{/each}
-		</div>
-		<SegmentedControl label="Sort by" name="sort" options={sortOptions} bind:value={sort} />
-	</div>
-
-	{#if shown.length}
-		<ul class="grid">
-			{#each shown as p (p.id)}
-				<li>
-					<a
-						class="policy"
-						class:lapsed={p.status === 'lapsed'}
-						href={resolve('/review/[id]', { id: p.id })}
-					>
-						<div class="top">
-							<PolicyIcon type={p.type} />
-							<div class="who">
-								<span class="provider">{p.provider}</span>
-								<span class="type muted">{POLICY_TYPE_META[p.type].label}</span>
-							</div>
-							{#if p.status === 'draft'}
-								<Badge tone="warning">Draft</Badge>
-							{:else if p.status === 'lapsed'}
-								<Badge tone="danger">Lapsed</Badge>
-							{/if}
-						</div>
-						<p class="item">{p.insuredItem}</p>
-						<div class="cost">
-							<span>
-								<strong class="num">{formatGBP(monthlyPence(p))}</strong>
-								<span class="muted">/mo</span>
-							</span>
-							<span class="muted num">{formatGBP(annualPence(p))} /yr</span>
-						</div>
-						<div class="foot">
-							<RenewalBadge date={p.renewalDate} {now} />
-							<span class="muted small">{formatDate(p.renewalDate)}</span>
-						</div>
-					</a>
-				</li>
-			{/each}
-		</ul>
+	{#if !list.length}
+		<NoPolicies />
 	{:else}
-		<EmptyState title="No policies here">
-			{#snippet icon()}<Inbox aria-hidden="true" />{/snippet}
-			Nothing matches this filter.
-		</EmptyState>
+		{@const types = [...new Set(list.map((p) => p.type))]}
+		{@const shown = filterAndSort(list, filter, sort)}
+
+		<div class="toolbar">
+			<div class="chips" role="group" aria-label="Filter by type">
+				<Chip selected={filter === 'all'} onclick={() => (filter = 'all')}>All</Chip>
+				{#each types as t (t)}
+					{@const Icon = POLICY_TYPE_META[t].icon}
+					<Chip selected={filter === t} onclick={() => (filter = t)}>
+						<Icon aria-hidden="true" />{POLICY_TYPE_META[t].label}
+					</Chip>
+				{/each}
+			</div>
+			<SegmentedControl label="Sort by" name="sort" options={sortOptions} bind:value={sort} />
+		</div>
+
+		{#if shown.length}
+			<ul class="grid">
+				{#each shown as p (p.id)}
+					<li>
+						<a
+							class="policy"
+							class:lapsed={p.status === 'lapsed'}
+							href={resolve('/review/[id]', { id: p.id })}
+						>
+							<div class="top">
+								<PolicyIcon type={p.type} />
+								<div class="who">
+									<span class="provider">{p.provider || 'Unknown provider'}</span>
+									<span class="type muted">{POLICY_TYPE_META[p.type].label}</span>
+								</div>
+								{#if p.status === 'draft'}
+									<Badge tone="warning">Draft</Badge>
+								{:else if p.status === 'lapsed'}
+									<Badge tone="danger">Lapsed</Badge>
+								{/if}
+							</div>
+							<p class="item">{p.insuredItem}</p>
+							<div class="cost">
+								<span>
+									<strong class="num">{formatGBP(monthlyPence(p))}</strong>
+									<span class="muted">/mo</span>
+								</span>
+								<span class="muted num">{formatGBP(annualPence(p))} /yr</span>
+							</div>
+							<div class="foot">
+								<RenewalBadge policy={p} {now} />
+								{#if p.renewalDate ?? p.endDate}<span class="muted small">
+										{formatDate(p.renewalDate ?? p.endDate ?? '')}
+									</span>{/if}
+							</div>
+						</a>
+					</li>
+				{/each}
+			</ul>
+		{:else}
+			<EmptyState title="No policies here">
+				{#snippet icon()}<Inbox aria-hidden="true" />{/snippet}
+				Nothing matches this filter.
+			</EmptyState>
+		{/if}
 	{/if}
 {:catch error}
 	<BackendError {error} />

@@ -1,14 +1,33 @@
 <script lang="ts">
 	import { page } from '$app/state';
 	import { resolve } from '$app/paths';
+	import { goto } from '$app/navigation';
 	import FileText from '@lucide/svelte/icons/file-text';
+	import Download from '@lucide/svelte/icons/download';
 	import TriangleAlert from '@lucide/svelte/icons/triangle-alert';
 	import CircleCheck from '@lucide/svelte/icons/circle-check';
 	import SearchX from '@lucide/svelte/icons/search-x';
 	import { getBackend } from '#lib/backend/config.js';
-	import { POLICY_TYPES, type Policy, type PolicyField } from '#lib/backend/types.js';
+	import {
+		POLICY_TYPES,
+		ValidationError,
+		type FieldErrors,
+		type Policy,
+		type PolicyField
+	} from '#lib/backend/types.js';
 	import { formatGBP } from '#lib/format.js';
-	import { validateReview, type FieldErrors } from '#lib/policies.js';
+	import {
+		changedFields,
+		formToUpdate,
+		policyToForm,
+		validateReview,
+		amountErrors,
+		missingRequired,
+		notFoundFields,
+		assumedFields,
+		reviewSummary,
+		type PolicyForm
+	} from '#lib/policies.js';
 	import Badge from '#lib/ui/Badge.svelte';
 	import BackendError from '#lib/ui/BackendError.svelte';
 	import Button from '#lib/ui/Button.svelte';
@@ -19,26 +38,15 @@
 	import { POLICY_TYPE_META } from '#lib/ui/policy-types.js';
 
 	const LOW = 0.7;
-	type Form = Record<PolicyField, string>;
 
 	let policy = $state<Policy | null>(null);
-	let form = $state<Form | null>(null);
+	let form = $state<PolicyForm | null>(null);
 	let error = $state<unknown>(null);
 	let loading = $state(true);
+	let busy = $state(false);
 	let notice = $state('');
 	let errors = $state<FieldErrors>({});
-
-	const toForm = (p: Policy): Form => ({
-		type: p.type,
-		provider: p.provider,
-		policyNumber: p.policyNumber,
-		insuredItem: p.insuredItem,
-		premiumPence: (p.premiumPence / 100).toFixed(2),
-		frequency: p.frequency,
-		startDate: p.startDate,
-		renewalDate: p.renewalDate,
-		excessPence: (p.excessPence / 100).toFixed(2)
-	});
+	let dialog = $state<HTMLDialogElement>();
 
 	$effect(() => {
 		const id = page.params.id ?? '';
@@ -54,7 +62,7 @@
 			.then((p) => {
 				if (cancelled) return;
 				policy = p;
-				form = p && toForm(p);
+				form = p && policyToForm(p);
 			})
 			.catch((e: unknown) => {
 				if (!cancelled) error = e;
@@ -68,34 +76,115 @@
 	});
 
 	const conf = (f: PolicyField) => policy?.confidence?.[f];
+	const assumed = $derived(policy ? assumedFields(policy) : []);
+	// Assumed defaults count as needing a closer look.
 	const lowCount = $derived(
-		policy?.confidence ? Object.values(policy.confidence).filter((c) => c < LOW).length : 0
+		(policy?.confidence ? Object.values(policy.confidence).filter((c) => c < LOW).length : 0) +
+			assumed.length
+	);
+	const isLow = (f: PolicyField) => assumed.includes(f) || (conf(f) ?? 1) < LOW;
+	const notFound = $derived(policy ? notFoundFields(policy) : []);
+	const missingCount = $derived(policy ? missingRequired(policy).length : 0);
+	const summary = $derived(reviewSummary(lowCount, missingCount));
+	// Hint shows until the user types something in.
+	const showNotFound = (f: PolicyField) => notFound.includes(f) && !form?.[f].trim();
+	const isDraft = $derived(policy?.status === 'draft');
+	const title = $derived(
+		policy?.provider.trim() ||
+			`New ${POLICY_TYPE_META[policy?.type ?? 'other'].label.toLowerCase()} policy`
+	);
+	const fileUrl = $derived(
+		policy?.documentId ? getBackend().documentFileUrl(policy.documentId) : null
 	);
 
-	const textFields: { key: PolicyField; label: string; money?: boolean; date?: boolean }[] = [
+	const textFields: {
+		key: PolicyField;
+		label: string;
+		money?: boolean;
+		date?: boolean;
+		help?: string;
+	}[] = [
 		{ key: 'provider', label: 'Provider' },
 		{ key: 'policyNumber', label: 'Policy number' },
 		{ key: 'insuredItem', label: 'What is insured' },
 		{ key: 'premiumPence', label: 'Premium', money: true },
 		{ key: 'excessPence', label: 'Excess', money: true },
 		{ key: 'startDate', label: 'Start date', date: true },
-		{ key: 'renewalDate', label: 'Renewal date', date: true }
+		{ key: 'renewalDate', label: 'Renewal date', date: true },
+		{
+			key: 'endDate',
+			label: 'End date',
+			date: true,
+			help: 'For fixed-term cover like life insurance'
+		}
 	];
+
+	/** PATCHes changed fields, if any. Returns the latest policy. */
+	async function persist(p: Policy, f: PolicyForm): Promise<Policy> {
+		const patch = changedFields(p, formToUpdate(f));
+		if (!Object.keys(patch).length) return p;
+		const updated = await getBackend().updatePolicy(p.id, patch);
+		policy = updated;
+		return updated;
+	}
+
+	async function run(action: () => Promise<void>) {
+		busy = true;
+		notice = '';
+		try {
+			await action();
+		} catch (e) {
+			if (e instanceof ValidationError) {
+				errors = e.fields;
+				notice = e.fields.form ?? 'The server flagged some details. Fix them and try again.';
+			} else {
+				notice = e instanceof Error ? e.message : 'Something went wrong.';
+			}
+		} finally {
+			busy = false;
+		}
+	}
+
+	function save() {
+		const p = policy;
+		const f = form;
+		if (!p || !f) return;
+		// Drafts may be incomplete; only amounts must parse.
+		errors = amountErrors(f);
+		if (Object.keys(errors).length) return;
+		void run(async () => {
+			const updated = await persist(p, f);
+			form = policyToForm(updated);
+			notice = 'Saved.';
+		});
+	}
 
 	function confirm(e: SubmitEvent) {
 		e.preventDefault();
-		if (!form) return;
-		errors = validateReview(form);
+		const p = policy;
+		const f = form;
+		if (!p || !f) return;
+		errors = validateReview(f);
 		const n = Object.keys(errors).length;
-		notice = n
-			? `Fix ${n} field${n === 1 ? '' : 's'} before confirming.`
-			: 'Looks good. Saving is not available yet, so nothing was stored.';
+		if (n) {
+			notice = `Fix ${n} field${n === 1 ? '' : 's'} before confirming.`;
+			return;
+		}
+		void run(async () => {
+			await persist(p, f);
+			await getBackend().confirmPolicy(p.id);
+			await goto(resolve('/policies'));
+		});
 	}
 
-	function discard() {
-		if (policy) form = toForm(policy);
-		errors = {};
-		notice = 'Changes discarded.';
+	function remove() {
+		const p = policy;
+		if (!p) return;
+		dialog?.close();
+		void run(async () => {
+			await getBackend().deletePolicy(p.id);
+			await goto(resolve('/policies'));
+		});
 	}
 </script>
 
@@ -116,7 +205,13 @@
 	{#if errors[f]}
 		<span class="error" id="err-{f}">{errors[f]}</span>
 	{/if}
-	{#if (conf(f) ?? 1) < LOW}
+	{#if showNotFound(f)}
+		<span class="not-found" id="nf-{f}">Not found — please fill in</span>
+	{:else if assumed.includes(f)}
+		<span class="check" id="hint-{f}">
+			<TriangleAlert aria-hidden="true" /> Assumed — check this
+		</span>
+	{:else if (conf(f) ?? 1) < LOW}
 		<span class="check" id="hint-{f}"><TriangleAlert aria-hidden="true" /> Check this</span>
 	{/if}
 {/snippet}
@@ -135,8 +230,10 @@
 	</EmptyState>
 {:else}
 	<PageHeader
-		eyebrow={policy.status === 'draft' ? 'Needs review' : 'Policy details'}
-		title="{policy.provider}, {POLICY_TYPE_META[policy.type].label.toLowerCase()}"
+		eyebrow="{policy.status === 'draft' ? 'Needs review' : 'Policy details'} · {POLICY_TYPE_META[
+			policy.type
+		].label}"
+		{title}
 		description="Check what Saan read from the document and correct anything that looks off."
 	/>
 
@@ -158,40 +255,56 @@
 				</div>
 				<p class="preview-cap">
 					<FileText aria-hidden="true" />
-					<span>policy-schedule.pdf <span class="muted">· preview coming soon</span></span>
+					<span>Original document <span class="muted">· preview coming soon</span></span>
 				</p>
+				{#if fileUrl}
+					<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- API file, not an app route -->
+					<a class="download" href={fileUrl} download rel="external">
+						<Download aria-hidden="true" /> Download original
+					</a>
+				{/if}
 			</div>
 		</Card>
 
-		<form class="fields" novalidate onsubmit={confirm}>
-			{#if lowCount}
+		<form class="fields" novalidate onsubmit={confirm} aria-busy={busy}>
+			{#if summary}
 				<p class="summary warn">
 					<TriangleAlert aria-hidden="true" />
-					{lowCount} field{lowCount === 1 ? '' : 's'} need{lowCount === 1 ? 's' : ''} a closer look.
+					{summary}.
 				</p>
 			{:else}
 				<p class="summary ok"><CircleCheck aria-hidden="true" /> Everything was read clearly.</p>
 			{/if}
 
 			<div class="row two">
-				<div class="field" class:low={(conf('type') ?? 1) < LOW}>
+				<div class="field" class:low={isLow('type')}>
 					<div class="label-row">
 						<label for="f-type">Type</label>
 						{@render confidence('type')}
 					</div>
-					<select id="f-type" class="field-input" bind:value={form.type}>
+					<select
+						id="f-type"
+						class="field-input"
+						aria-describedby={isLow('type') ? 'hint-type' : undefined}
+						bind:value={form.type}
+					>
 						{#each POLICY_TYPES as t (t)}<option value={t}>
 								{POLICY_TYPE_META[t].label}
 							</option>{/each}
 					</select>
 					{@render hint('type')}
 				</div>
-				<div class="field" class:low={(conf('frequency') ?? 1) < LOW}>
+				<div class="field" class:low={isLow('frequency')}>
 					<div class="label-row">
 						<label for="f-frequency">Paid</label>
 						{@render confidence('frequency')}
 					</div>
-					<select id="f-frequency" class="field-input" bind:value={form.frequency}>
+					<select
+						id="f-frequency"
+						class="field-input"
+						aria-describedby={isLow('frequency') ? 'hint-frequency' : undefined}
+						bind:value={form.frequency}
+					>
 						<option value="monthly">Monthly</option>
 						<option value="annual">Annually</option>
 					</select>
@@ -202,13 +315,19 @@
 			{#each textFields as f (f.key)}
 				{@const low = (conf(f.key) ?? 1) < LOW}
 				{@const describedBy =
-					[errors[f.key] && `err-${f.key}`, low && `hint-${f.key}`].filter(Boolean).join(' ') ||
-					undefined}
+					[
+						f.help && `help-${f.key}`,
+						errors[f.key] && `err-${f.key}`,
+						showNotFound(f.key) ? `nf-${f.key}` : low && `hint-${f.key}`
+					]
+						.filter(Boolean)
+						.join(' ') || undefined}
 				<div class="field" class:low class:invalid={!!errors[f.key]}>
 					<div class="label-row">
 						<label for="f-{f.key}">{f.label}</label>
 						{@render confidence(f.key)}
 					</div>
+					{#if f.help}<span class="help muted" id="help-{f.key}">{f.help}</span>{/if}
 					{#if f.money}
 						<div class="money">
 							<span aria-hidden="true">£</span>
@@ -238,18 +357,42 @@
 			{/each}
 
 			<p class="muted small">
-				Currently {formatGBP(policy.premiumPence)}
-				{policy.frequency === 'monthly' ? 'a month' : 'a year'}.
+				{#if policy.premiumPence === null}
+					No premium saved yet.
+				{:else}
+					Currently {formatGBP(policy.premiumPence)}
+					{policy.frequency === 'monthly' ? 'a month' : 'a year'}.
+				{/if}
 				{#if policy.status === 'lapsed'}<Badge tone="danger">Lapsed</Badge>{/if}
 			</p>
 
 			<div class="actions">
-				<Button type="submit">Confirm details</Button>
-				<Button variant="secondary" onclick={discard}>Discard changes</Button>
+				{#if isDraft}
+					<Button type="submit" disabled={busy}>Confirm details</Button>
+				{/if}
+				<Button variant={isDraft ? 'secondary' : 'primary'} disabled={busy} onclick={save}>
+					Save{isDraft ? ' draft' : ' changes'}
+				</Button>
+				<Button variant="danger" disabled={busy} onclick={() => dialog?.showModal()}>
+					{isDraft ? 'Discard' : 'Delete'}
+				</Button>
 			</div>
-			{#if notice}<p class="notice" role="status">{notice}</p>{/if}
+			{#if notice}<p class="notice" class:bad={!!errors.form} role="status">{notice}</p>{/if}
 		</form>
 	</div>
+
+	<dialog bind:this={dialog} aria-labelledby="del-h">
+		<h2 id="del-h">{isDraft ? 'Discard this draft?' : 'Delete this policy?'}</h2>
+		<p class="muted">
+			It will be removed from your policies{policy.documentId
+				? ', along with the link to its document'
+				: ''}.
+		</p>
+		<div class="actions">
+			<Button variant="secondary" onclick={() => dialog?.close()}>Cancel</Button>
+			<Button variant="danger" onclick={remove}>{isDraft ? 'Discard' : 'Delete'}</Button>
+		</div>
+	</dialog>
 {/if}
 
 <style>
@@ -433,6 +576,14 @@
 	.field.invalid .field-input {
 		border-color: var(--danger);
 	}
+	.not-found {
+		font-size: var(--fs-sm);
+		font-weight: 600;
+		color: var(--muted);
+	}
+	.help {
+		font-size: var(--fs-sm);
+	}
 	.money {
 		position: relative;
 	}
@@ -458,5 +609,42 @@
 	.notice {
 		font-size: var(--fs-sm);
 		color: var(--muted);
+	}
+	.notice.bad {
+		color: var(--danger);
+		font-weight: 600;
+	}
+	.download {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.4rem;
+		justify-self: start;
+		font-weight: 600;
+		border-radius: var(--radius-sm);
+	}
+	.download :global(svg) {
+		width: 1rem;
+		height: 1rem;
+	}
+	dialog {
+		max-width: min(26rem, calc(100vw - 2rem));
+		padding: 1.5rem;
+		border: 1px solid var(--border);
+		border-radius: var(--radius);
+		background: var(--surface);
+		color: var(--ink);
+		box-shadow: var(--shadow-lift);
+	}
+	dialog::backdrop {
+		background: rgb(16 27 30 / 0.45);
+	}
+	dialog h2 {
+		font-family: var(--font-display);
+		font-size: var(--fs-lg);
+		margin-bottom: 0.5rem;
+	}
+	dialog .actions {
+		justify-content: flex-end;
+		margin-top: 1.25rem;
 	}
 </style>

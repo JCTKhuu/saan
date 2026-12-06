@@ -8,8 +8,9 @@ const date = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', 
 const rel = new Intl.RelativeTimeFormat('en-GB', { numeric: 'auto' });
 const DAY = 86_400_000;
 
-/** Integer pence to "£1,234.56". `whole` drops pence (rounded). */
-export function formatGBP(pence: number, { whole = false } = {}): string {
+/** Integer pence to "£1,234.56"; null (unknown) to "—". `whole` drops pence (rounded). */
+export function formatGBP(pence: number | null, { whole = false } = {}): string {
+	if (pence === null) return '—';
 	return (whole ? gbpWhole : gbp).format(pence / 100);
 }
 

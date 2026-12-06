@@ -1,0 +1,6 @@
+# Dev override: publish Postgres on localhost for tests and local tools.
+# docker compose --env-file .env -f deploy/compose.yml -f deploy/compose.dev.yml up --build
+services:
+  postgres:
+    ports:
+      - "127.0.0.1:5432:5432"

@@ -11,6 +11,7 @@
 	import BackendError from '#lib/ui/BackendError.svelte';
 	import Card from '#lib/ui/Card.svelte';
 	import EmptyState from '#lib/ui/EmptyState.svelte';
+	import NoPolicies from '#lib/ui/NoPolicies.svelte';
 	import PageHeader from '#lib/ui/PageHeader.svelte';
 	import PolicyIcon from '#lib/ui/PolicyIcon.svelte';
 	import RenewalBadge from '#lib/ui/RenewalBadge.svelte';
@@ -35,111 +36,117 @@
 {#await policies}
 	<p class="muted" aria-busy="true">Loading your policies…</p>
 {:then list}
-	{@const s = summarise(list, now)}
-	{@const maxSpend = Math.max(1, ...s.spendByType.map((x) => x.pence))}
+	{#if !list.length}
+		<NoPolicies />
+	{:else}
+		{@const s = summarise(list, now)}
+		{@const maxSpend = Math.max(1, ...s.spendByType.map((x) => x.pence))}
 
-	<div class="stats-wrap">
-		<section class="stats" aria-label="Summary">
-			<StatTile
-				label="Annual spend"
-				value={formatGBP(s.annualSpendPence, { whole: true })}
-				hint="{formatGBP(Math.round(s.annualSpendPence / 12), { whole: true })} a month on average"
-			>
-				{#snippet icon()}<Wallet aria-hidden="true" />{/snippet}
-			</StatTile>
-			<StatTile
-				label="Active policies"
-				value={String(s.activeCount)}
-				hint={s.drafts.length ? `${s.drafts.length} awaiting review` : 'All reviewed'}
-			>
-				{#snippet icon()}<ShieldCheck aria-hidden="true" />{/snippet}
-			</StatTile>
-			{#if s.next}
+		<div class="stats-wrap">
+			<section class="stats" aria-label="Summary">
 				<StatTile
-					label="Next renewal"
-					value={formatRelativeDays(s.next.days)}
-					hint="{s.next.policy.provider} · {formatDate(s.next.policy.renewalDate)}"
-					tone={urgency(s.next.days) === 'soon' ? 'accent' : 'plain'}
+					label="Annual spend"
+					value={formatGBP(s.annualSpendPence, { whole: true })}
+					hint={s.noPremiumCount
+						? `Excludes ${s.noPremiumCount} without a premium`
+						: `${formatGBP(Math.round(s.annualSpendPence / 12), { whole: true })} a month on average`}
 				>
-					{#snippet icon()}<CalendarClock aria-hidden="true" />{/snippet}
+					{#snippet icon()}<Wallet aria-hidden="true" />{/snippet}
 				</StatTile>
-			{:else}
-				<StatTile label="Next renewal" value="None" hint="No active policies">
-					{#snippet icon()}<CalendarClock aria-hidden="true" />{/snippet}
+				<StatTile
+					label="Active policies"
+					value={String(s.activeCount)}
+					hint={s.drafts.length ? `${s.drafts.length} awaiting review` : 'All reviewed'}
+				>
+					{#snippet icon()}<ShieldCheck aria-hidden="true" />{/snippet}
 				</StatTile>
-			{/if}
-		</section>
-	</div>
-
-	{#each s.drafts as d (d.id)}
-		<a class="callout" href={resolve('/review/[id]', { id: d.id })}>
-			<TriangleAlert aria-hidden="true" />
-			<span>
-				<strong>Needs review:</strong>
-				{POLICY_TYPE_META[d.type].label.toLowerCase()} policy from {d.provider}. Some details were
-				read with low confidence.
-			</span>
-			<ChevronRight aria-hidden="true" />
-		</a>
-	{/each}
-
-	<div class="grid">
-		<section aria-labelledby="renewals-h">
-			<div class="section-head">
-				<h2 id="renewals-h">Upcoming renewals</h2>
-				<span class="muted small">Next 90 days</span>
-			</div>
-			{#if s.upcoming.length}
-				<Card padding="none">
-					<ul class="renewals">
-						{#each s.upcoming as { policy: p, days } (p.id)}
-							<li class={urgency(days)}>
-								<a href={resolve('/review/[id]', { id: p.id })}>
-									<PolicyIcon type={p.type} size="sm" />
-									<span class="who">
-										<span class="provider">{p.provider}</span>
-										<span class="item muted">{p.insuredItem}</span>
-									</span>
-									<span class="when">
-										<RenewalBadge date={p.renewalDate} {now} />
-										<span class="muted small num">{formatGBP(annualPence(p))}/yr</span>
-									</span>
-								</a>
-							</li>
-						{/each}
-					</ul>
-				</Card>
-			{:else}
-				<EmptyState title="Nothing due soon">
-					No renewals in the next 90 days. Enjoy the quiet.
-				</EmptyState>
-			{/if}
-		</section>
-
-		<section aria-labelledby="spend-h">
-			<div class="section-head">
-				<h2 id="spend-h">Spend by type</h2>
-				<span class="muted small">Per year</span>
-			</div>
-			<Card>
-				{#if s.spendByType.length}
-					<ul class="bars">
-						{#each s.spendByType as { type, pence } (type)}
-							<li>
-								<span class="bar-label">{POLICY_TYPE_META[type].label}</span>
-								<span class="bar-track" aria-hidden="true">
-									<span class="bar-fill" style:width="{(pence / maxSpend) * 100}%"></span>
-								</span>
-								<span class="bar-value num">{formatGBP(pence, { whole: true })}</span>
-							</li>
-						{/each}
-					</ul>
+				{#if s.next}
+					<StatTile
+						label="Next renewal"
+						value={formatRelativeDays(s.next.days)}
+						hint="{s.next.policy.provider} · {formatDate(s.next.policy.renewalDate ?? '')}"
+						tone={urgency(s.next.days) === 'soon' ? 'accent' : 'plain'}
+					>
+						{#snippet icon()}<CalendarClock aria-hidden="true" />{/snippet}
+					</StatTile>
 				{:else}
-					<p class="muted">No active policies yet.</p>
+					<StatTile label="Next renewal" value="None" hint="No active policies">
+						{#snippet icon()}<CalendarClock aria-hidden="true" />{/snippet}
+					</StatTile>
 				{/if}
-			</Card>
-		</section>
-	</div>
+			</section>
+		</div>
+
+		{#each s.drafts as d (d.id)}
+			<a class="callout" href={resolve('/review/[id]', { id: d.id })}>
+				<TriangleAlert aria-hidden="true" />
+				<span>
+					<strong>Needs review:</strong>
+					{POLICY_TYPE_META[d.type].label.toLowerCase()} policy from {d.provider ||
+						'an unknown provider'}. Some details were read with low confidence.
+				</span>
+				<ChevronRight aria-hidden="true" />
+			</a>
+		{/each}
+
+		<div class="grid">
+			<section aria-labelledby="renewals-h">
+				<div class="section-head">
+					<h2 id="renewals-h">Upcoming renewals</h2>
+					<span class="muted small">Next 90 days</span>
+				</div>
+				{#if s.upcoming.length}
+					<Card padding="none">
+						<ul class="renewals">
+							{#each s.upcoming as { policy: p, days, kind } (p.id)}
+								<li class={kind === 'renewal' ? urgency(days) : 'later'}>
+									<a href={resolve('/review/[id]', { id: p.id })}>
+										<PolicyIcon type={p.type} size="sm" />
+										<span class="who">
+											<span class="provider">{p.provider || 'Unknown provider'}</span>
+											<span class="item muted">{p.insuredItem}</span>
+										</span>
+										<span class="when">
+											<RenewalBadge policy={p} {now} />
+											<span class="muted small num">{formatGBP(annualPence(p))}/yr</span>
+										</span>
+									</a>
+								</li>
+							{/each}
+						</ul>
+					</Card>
+				{:else}
+					<EmptyState title="Nothing due soon">
+						No renewals in the next 90 days. Enjoy the quiet.
+					</EmptyState>
+				{/if}
+			</section>
+
+			<section aria-labelledby="spend-h">
+				<div class="section-head">
+					<h2 id="spend-h">Spend by type</h2>
+					<span class="muted small">Per year</span>
+				</div>
+				<Card>
+					{#if s.spendByType.length}
+						<ul class="bars">
+							{#each s.spendByType as { type, pence } (type)}
+								<li>
+									<span class="bar-label">{POLICY_TYPE_META[type].label}</span>
+									<span class="bar-track" aria-hidden="true">
+										<span class="bar-fill" style:width="{(pence / maxSpend) * 100}%"></span>
+									</span>
+									<span class="bar-value num">{formatGBP(pence, { whole: true })}</span>
+								</li>
+							{/each}
+						</ul>
+					{:else}
+						<p class="muted">No active policies yet.</p>
+					{/if}
+				</Card>
+			</section>
+		</div>
+	{/if}
 {:catch error}
 	<BackendError {error} />
 {/await}

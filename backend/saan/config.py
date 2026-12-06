@@ -16,6 +16,7 @@ class Settings(BaseSettings):
     oidc_client_id: str | None = None
     oidc_client_secret: str | None = None
     cors_origins: list[str] = []
+    max_upload_mb: int = 20
 
     @property
     def psycopg_conninfo(self) -> str:

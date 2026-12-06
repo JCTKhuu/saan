@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { loadConfig, saveConfig, type BackendMode } from '#lib/backend/config.js';
+	import { serviceStatus } from '#lib/service-status.svelte.js';
 	import Button from '#lib/ui/Button.svelte';
 	import Card from '#lib/ui/Card.svelte';
 	import Logo from '#lib/ui/Logo.svelte';
@@ -12,11 +13,11 @@
 	let saved = $state(false);
 
 	const options = [
-		{ value: 'remote' as const, label: 'Remote' },
+		{ value: 'remote' as const, label: 'Server' },
 		{ value: 'demo' as const, label: 'Demo' },
 		{
 			value: 'local' as const,
-			label: 'Local',
+			label: 'This device',
 			badge: 'Soon',
 			disabled: true,
 			hint: 'On-device storage is planned'
@@ -33,6 +34,7 @@
 		e.preventDefault();
 		saveConfig(mode === 'remote' ? { mode, baseUrl: baseUrl.trim() } : { mode });
 		saved = true;
+		void serviceStatus.refresh();
 	}
 </script>
 
@@ -60,7 +62,9 @@
 						placeholder="https://saan.example.com"
 						aria-describedby="base-url-hint"
 					/>
-					<p id="base-url-hint" class="muted small">Leave empty to use this site's own server.</p>
+					<p id="base-url-hint" class="muted small">
+						Leave the server URL empty when you open Saan from the server itself.
+					</p>
 				</div>
 			{/if}
 

@@ -5,7 +5,11 @@
 	import Files from '@lucide/svelte/icons/files';
 	import CloudUpload from '@lucide/svelte/icons/cloud-upload';
 	import Settings from '@lucide/svelte/icons/settings';
-	import { getBackend, loadConfig } from '#lib/backend/config.js';
+	import ServerOff from '@lucide/svelte/icons/server-off';
+	import TriangleAlert from '@lucide/svelte/icons/triangle-alert';
+	import Info from '@lucide/svelte/icons/info';
+	import X from '@lucide/svelte/icons/x';
+	import { serviceStatus } from '#lib/service-status.svelte.js';
 	import Logo from '#lib/ui/Logo.svelte';
 	import './layout.css';
 	import type { LayoutProps } from './$types';
@@ -25,28 +29,10 @@
 			: page.url.pathname.startsWith(href) ||
 				(href === '/policies' && page.url.pathname.startsWith('/review'));
 
-	type Status = { tone: 'ok' | 'demo' | 'down' | 'pending'; text: string };
-	let status = $state<Status>({ tone: 'pending', text: 'Checking…' });
-
-	// Re-check on navigation so a settings change is reflected.
-	$effect(() => {
-		void page.url.pathname;
-		const mode = loadConfig().mode;
-		getBackend()
-			.getHealth()
-			.then((h) => {
-				status =
-					mode === 'demo'
-						? { tone: 'demo', text: 'Demo data' }
-						: { tone: 'ok', text: `Server ${h.status} · v${h.version}` };
-			})
-			.catch(() => {
-				status = {
-					tone: 'down',
-					text: mode === 'local' ? 'Local mode unavailable' : 'Server unreachable'
-				};
-			});
-	});
+	// Poll health app-wide; the banner, footer and upload page share this store.
+	$effect(() => serviceStatus.start());
+	const status = $derived(serviceStatus.status);
+	const BANNER_ICONS = { danger: ServerOff, warning: TriangleAlert, info: Info };
 </script>
 
 <div class="shell">
@@ -74,11 +60,31 @@
 	</header>
 
 	<main>
+		{#each serviceStatus.visibleBanners as b (b.key)}
+			{@const Icon = BANNER_ICONS[b.level]}
+			<div class="banner {b.level}" role={b.level === 'info' ? 'status' : 'alert'}>
+				<Icon aria-hidden="true" />
+				<span class="banner-text">
+					{b.text}
+					{#if b.settingsLink}<a href={resolve('/settings')}>Settings</a>{/if}
+				</span>
+				{#if b.level === 'info'}
+					<button
+						type="button"
+						class="dismiss"
+						aria-label="Dismiss for this session"
+						onclick={() => serviceStatus.dismiss(b.key)}
+					>
+						<X aria-hidden="true" />
+					</button>
+				{/if}
+			</div>
+		{/each}
 		{@render children()}
 		<footer class="status">
 			<a href={resolve('/settings')}>
 				<span class="dot {status.tone}" aria-hidden="true"></span>
-				<span role="status">{status.text}</span>
+				<span role="status">{status.summary}</span>
 			</a>
 		</footer>
 	</main>
@@ -172,6 +178,68 @@
 		padding: 2.5rem clamp(1rem, 4vw, 3rem) 1.5rem;
 	}
 
+	.banner {
+		display: flex;
+		align-items: flex-start;
+		gap: 0.6rem;
+		margin-bottom: 1rem;
+		padding: 0.8rem 1rem;
+		border: 1px solid var(--tone);
+		border-radius: var(--radius);
+		background: var(--tone-soft);
+		color: var(--ink);
+		font-size: var(--fs-sm);
+	}
+	.banner:last-of-type {
+		margin-bottom: 1.5rem;
+	}
+	.banner.danger {
+		--tone: var(--danger);
+		--tone-soft: var(--danger-soft);
+	}
+	.banner.warning {
+		--tone: var(--warning-line);
+		--tone-soft: var(--warning-soft);
+		--tone-ink: var(--warning);
+	}
+	.banner.info {
+		--tone: var(--primary);
+		--tone-soft: var(--primary-soft);
+	}
+	.banner :global(svg) {
+		flex: none;
+		width: 1.1rem;
+		height: 1.1rem;
+		margin-top: 0.1rem;
+		color: var(--tone-ink, var(--tone));
+	}
+	.banner-text {
+		flex: 1;
+	}
+	.banner a {
+		font-weight: 600;
+		color: var(--ink);
+		border-radius: var(--radius-sm);
+	}
+	.dismiss {
+		display: grid;
+		place-items: center;
+		width: 1.75rem;
+		height: 1.75rem;
+		margin: -0.25rem -0.4rem -0.25rem 0;
+		border: 0;
+		border-radius: var(--radius-sm);
+		background: transparent;
+		color: var(--muted);
+		cursor: pointer;
+	}
+	.dismiss:hover {
+		background: var(--surface);
+	}
+	.dismiss :global(svg) {
+		margin: 0;
+		color: currentColor;
+	}
 	.status {
 		margin-top: 3rem;
 		padding-top: 1rem;
@@ -203,6 +271,9 @@
 	}
 	.dot.down {
 		background: var(--danger);
+	}
+	.dot.warning {
+		background: var(--warning-line);
 	}
 
 	.topbar,

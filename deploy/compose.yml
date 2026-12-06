@@ -27,7 +27,7 @@ services:
       postgres:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://localhost:8000/api/health', timeout=3)"]
+      test: ["CMD", "python", "-c", "import json, sys, urllib.request as u; sys.exit(0 if json.load(u.urlopen('http://localhost:8000/api/health', timeout=4))['checks']['database']['ok'] else 1)"]
       interval: 5s
       timeout: 5s
       retries: 20
