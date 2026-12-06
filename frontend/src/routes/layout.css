@@ -1,0 +1,192 @@
+/* Global design tokens and base styles. Components use scoped styles on top of these. */
+@import '#lib/ui/fonts.css';
+
+:root {
+	color-scheme: light;
+
+	/* Surfaces and ink */
+	--bg: #f7f3ec;
+	--surface: #fffdf9;
+	--surface-2: #f0eae0;
+	--border: #e3dbce;
+	--border-strong: #cfc4b3;
+	--ink: #1b2a2f;
+	--muted: #5a6a6e;
+
+	/* Brand: deep teal, plus one warm accent for "renews soon" */
+	--primary: #1f5560;
+	--primary-hover: #17444d;
+	--on-primary: #ffffff;
+	--primary-soft: #e3eeec;
+	--accent: #a8461f;
+	--accent-soft: #fbe8df;
+
+	/* Semantic */
+	--ok: #2c6e47;
+	--ok-soft: #e2f1e7;
+	--warning: #8a5a00;
+	--warning-soft: #fbf0d9;
+	--warning-line: #e0a93b;
+	--danger: #a3261f;
+	--danger-soft: #fbe5e3;
+
+	/* Type */
+	--font-ui: 'Source Sans 3 Variable', system-ui, sans-serif;
+	--font-display: 'Fraunces Variable', Georgia, serif;
+	--fs-xs: 0.75rem;
+	--fs-sm: 0.875rem;
+	--fs-base: 1rem;
+	--fs-md: 1.125rem;
+	--fs-lg: 1.375rem;
+	--fs-xl: 1.75rem;
+	--fs-2xl: 2.25rem;
+
+	/* Shape and motion */
+	--radius-sm: 0.375rem;
+	--radius: 0.75rem;
+	--radius-lg: 1.125rem;
+	--shadow: 0 1px 2px rgb(27 42 47 / 0.06), 0 2px 8px rgb(27 42 47 / 0.04);
+	--shadow-lift: 0 2px 4px rgb(27 42 47 / 0.08), 0 8px 24px rgb(27 42 47 / 0.08);
+	--ease: cubic-bezier(0.2, 0.7, 0.2, 1);
+	--t: 160ms;
+	--focus: 0 0 0 3px var(--bg), 0 0 0 5px var(--primary);
+
+	--sidebar-w: 15rem;
+	--tabbar-h: 4rem;
+}
+
+@media (prefers-color-scheme: dark) {
+	:root {
+		color-scheme: dark;
+		--bg: #101b1e;
+		--surface: #172427;
+		--surface-2: #1d2e32;
+		--border: #2a3e43;
+		--border-strong: #3b545a;
+		--ink: #e9e4da;
+		--muted: #9daeb0;
+		--primary: #7cc3c2;
+		--primary-hover: #95d2d1;
+		--on-primary: #0d1f21;
+		--primary-soft: #1a3537;
+		--accent: #f29b78;
+		--accent-soft: #3a2219;
+		--ok: #7acb98;
+		--ok-soft: #173326;
+		--warning: #edb95a;
+		--warning-soft: #352a14;
+		--warning-line: #b88a2e;
+		--danger: #f39a92;
+		--danger-soft: #3a1c1b;
+		--shadow: 0 1px 2px rgb(0 0 0 / 0.3);
+		--shadow-lift: 0 4px 16px rgb(0 0 0 / 0.35);
+	}
+}
+
+*,
+*::before,
+*::after {
+	box-sizing: border-box;
+}
+
+html {
+	-webkit-text-size-adjust: 100%;
+}
+
+body {
+	margin: 0;
+	font-family: var(--font-ui);
+	font-size: var(--fs-base);
+	line-height: 1.5;
+	background: var(--bg);
+	color: var(--ink);
+	-webkit-font-smoothing: antialiased;
+}
+
+h1,
+h2,
+h3 {
+	margin: 0;
+	line-height: 1.2;
+	font-weight: 600;
+}
+
+h1 {
+	font-family: var(--font-display);
+	font-size: var(--fs-xl);
+	font-weight: 560;
+	letter-spacing: -0.01em;
+}
+
+h2 {
+	font-size: var(--fs-md);
+}
+
+p {
+	margin: 0;
+}
+
+a {
+	color: var(--primary);
+}
+
+button,
+input,
+select,
+textarea {
+	font: inherit;
+	color: inherit;
+}
+
+:focus-visible {
+	outline: none;
+	box-shadow: var(--focus);
+}
+
+.muted {
+	color: var(--muted);
+}
+
+.num {
+	font-variant-numeric: tabular-nums;
+}
+
+.visually-hidden {
+	position: absolute;
+	width: 1px;
+	height: 1px;
+	padding: 0;
+	margin: -1px;
+	overflow: hidden;
+	clip: rect(0 0 0 0);
+	white-space: nowrap;
+	border: 0;
+}
+
+/* Shared form field look */
+.field-input {
+	display: block;
+	width: 100%;
+	padding: 0.55rem 0.75rem;
+	background: var(--surface);
+	border: 1px solid var(--border-strong);
+	border-radius: var(--radius-sm);
+	transition: border-color var(--t) var(--ease);
+}
+.field-input:hover {
+	border-color: var(--muted);
+}
+.field-input:focus-visible {
+	border-color: var(--primary);
+}
+
+@media (prefers-reduced-motion: reduce) {
+	*,
+	*::before,
+	*::after {
+		animation-duration: 0.01ms !important;
+		animation-iteration-count: 1 !important;
+		transition-duration: 0.01ms !important;
+		scroll-behavior: auto !important;
+	}
+}
