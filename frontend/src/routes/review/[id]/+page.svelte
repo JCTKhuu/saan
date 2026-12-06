@@ -8,9 +8,13 @@
 	import CircleCheck from '@lucide/svelte/icons/circle-check';
 	import SearchX from '@lucide/svelte/icons/search-x';
 	import { getBackend } from '#lib/backend/config.js';
+	import PdfViewer from '#lib/preview/PdfViewer.svelte';
+	import EmailText from '#lib/preview/EmailText.svelte';
+	import type { Highlight } from '#lib/preview/types.js';
 	import {
 		POLICY_TYPES,
 		ValidationError,
+		type DocumentInfo,
 		type FieldErrors,
 		type Policy,
 		type PolicyField
@@ -34,7 +38,6 @@
 	import Card from '#lib/ui/Card.svelte';
 	import EmptyState from '#lib/ui/EmptyState.svelte';
 	import PageHeader from '#lib/ui/PageHeader.svelte';
-	import PolicyIcon from '#lib/ui/PolicyIcon.svelte';
 	import { POLICY_TYPE_META } from '#lib/ui/policy-types.js';
 
 	const LOW = 0.7;
@@ -47,6 +50,46 @@
 	let notice = $state('');
 	let errors = $state<FieldErrors>({});
 	let dialog = $state<HTMLDialogElement>();
+	let doc = $state<DocumentInfo | null>(null);
+	let docError = $state(false);
+	let highlight = $state<Highlight | null>(null);
+	let nonce = 0;
+
+	// Load the source document's metadata to choose the preview.
+	$effect(() => {
+		const docId = policy?.documentId;
+		doc = null;
+		docError = false;
+		highlight = null;
+		if (!docId) return;
+		let cancelled = false;
+		getBackend()
+			.getDocument(docId)
+			.then((d) => {
+				if (!cancelled) doc = d;
+			})
+			.catch(() => {
+				if (!cancelled) docError = true;
+			});
+		return () => {
+			cancelled = true;
+		};
+	});
+
+	/** Focusing or clicking a field's label or input shows its source in the preview. */
+	function focusField(field: PolicyField) {
+		const s = policy?.sources?.[field];
+		highlight = s && (s.page || s.snippet) ? { ...s, nonce: ++nonce } : null;
+	}
+	const sourceFocus = (field: PolicyField) => (node: HTMLElement) => {
+		const on = () => focusField(field);
+		node.addEventListener('focusin', on);
+		node.addEventListener('click', on);
+		return () => {
+			node.removeEventListener('focusin', on);
+			node.removeEventListener('click', on);
+		};
+	};
 
 	$effect(() => {
 		const id = page.params.id ?? '';
@@ -94,7 +137,9 @@
 			`New ${POLICY_TYPE_META[policy?.type ?? 'other'].label.toLowerCase()} policy`
 	);
 	const fileUrl = $derived(
-		policy?.documentId ? getBackend().documentFileUrl(policy.documentId) : null
+		policy?.documentId && doc?.kind !== 'email_body'
+			? getBackend().documentFileUrl(policy.documentId)
+			: null
 	);
 
 	const textFields: {
@@ -239,24 +284,24 @@
 
 	<div class="panes">
 		<Card tone="muted" padding="none">
-			<div class="preview" aria-label="Document preview">
-				<div class="sheet" aria-hidden="true">
-					<div class="sheet-head">
-						<PolicyIcon type={policy.type} size="sm" />
-						<span class="line w40"></span>
-					</div>
-					<span class="line w80"></span>
-					<span class="line w60"></span>
-					<span class="line w70"></span>
-					<span class="block"></span>
-					<span class="line w50"></span>
-					<span class="line w80"></span>
-					<span class="line w30"></span>
-				</div>
-				<p class="preview-cap">
-					<FileText aria-hidden="true" />
-					<span>Original document <span class="muted">· preview coming soon</span></span>
-				</p>
+			<div class="preview">
+				{#if !policy.documentId}
+					<p class="state">
+						<FileText aria-hidden="true" /> No document is attached to this policy.
+					</p>
+				{:else if docError}
+					<p class="state err" role="alert">Couldn't load the document details.</p>
+				{:else if !doc}
+					<p class="state" role="status" aria-busy="true">Loading preview…</p>
+				{:else if doc.kind === 'email_body'}
+					<EmailText documentId={doc.id} {highlight} />
+				{:else if doc.hasPreview}
+					<PdfViewer documentId={doc.id} {highlight} />
+				{:else}
+					<p class="state">
+						<FileText aria-hidden="true" /> No preview is available for this document.
+					</p>
+				{/if}
 				{#if fileUrl}
 					<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- API file, not an app route -->
 					<a class="download" href={fileUrl} download rel="external">
@@ -277,7 +322,7 @@
 			{/if}
 
 			<div class="row two">
-				<div class="field" class:low={isLow('type')}>
+				<div class="field" class:low={isLow('type')} {@attach sourceFocus('type')}>
 					<div class="label-row">
 						<label for="f-type">Type</label>
 						{@render confidence('type')}
@@ -294,7 +339,7 @@
 					</select>
 					{@render hint('type')}
 				</div>
-				<div class="field" class:low={isLow('frequency')}>
+				<div class="field" class:low={isLow('frequency')} {@attach sourceFocus('frequency')}>
 					<div class="label-row">
 						<label for="f-frequency">Paid</label>
 						{@render confidence('frequency')}
@@ -322,7 +367,7 @@
 					]
 						.filter(Boolean)
 						.join(' ') || undefined}
-				<div class="field" class:low class:invalid={!!errors[f.key]}>
+				<div class="field" class:low class:invalid={!!errors[f.key]} {@attach sourceFocus(f.key)}>
 					<div class="label-row">
 						<label for="f-{f.key}">{f.label}</label>
 						{@render confidence(f.key)}
@@ -411,70 +456,24 @@
 	.preview {
 		display: grid;
 		gap: 1rem;
-		padding: 1.5rem;
+		padding: 1rem;
 	}
-	.sheet {
-		display: grid;
-		gap: 0.7rem;
-		aspect-ratio: 1 / 1.3;
-		max-height: 34rem;
-		padding: 1.75rem 1.5rem;
-		background: var(--surface);
-		border: 1px solid var(--border);
-		border-radius: var(--radius-sm);
-		box-shadow: var(--shadow-lift);
-		align-content: start;
-	}
-	.sheet-head {
+	.state {
 		display: flex;
 		align-items: center;
-		gap: 0.75rem;
-		margin-bottom: 0.75rem;
-	}
-	.line {
-		display: block;
-		height: 0.5rem;
-		border-radius: 999px;
-		background: var(--surface-2);
-	}
-	.block {
-		display: block;
-		height: 4rem;
-		margin: 0.5rem 0;
-		border-radius: var(--radius-sm);
-		background: var(--surface-2);
-	}
-	.w30 {
-		width: 30%;
-	}
-	.w40 {
-		width: 40%;
-	}
-	.w50 {
-		width: 50%;
-	}
-	.w60 {
-		width: 60%;
-	}
-	.w70 {
-		width: 70%;
-	}
-	.w80 {
-		width: 80%;
-	}
-	.preview-cap {
-		display: flex;
-		align-items: center;
+		justify-content: center;
 		gap: 0.5rem;
+		padding: 2rem 1rem;
 		font-size: var(--fs-sm);
-		font-weight: 600;
-	}
-	.preview-cap :global(svg) {
-		width: 1.1rem;
-		height: 1.1rem;
 		color: var(--muted);
 	}
-
+	.state :global(svg) {
+		width: 1.1rem;
+		height: 1.1rem;
+	}
+	.state.err {
+		color: var(--danger);
+	}
 	.fields {
 		display: grid;
 		gap: 1rem;

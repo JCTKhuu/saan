@@ -4,7 +4,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from saan.models import Document, DocumentStatus, Policy
+from saan.models import Document, DocumentKind, DocumentStatus, Policy
 from saan.repos.base import TenantRepository
 
 
@@ -18,18 +18,39 @@ class DocumentRepository(TenantRepository[Document]):
         )
         return result
 
-    async def create(self, *, filename: str, size_bytes: int, sha256: str) -> Document:
+    async def create(
+        self,
+        *,
+        filename: str,
+        size_bytes: int,
+        sha256: str,
+        kind: DocumentKind = DocumentKind.pdf,
+        content_type: str = "application/pdf",
+        parent_id: uuid.UUID | None = None,
+        body_text: str | None = None,
+    ) -> Document:
         doc = Document(
             account_id=self.account_id,
+            kind=kind,
+            parent_id=parent_id,
             filename=filename,
-            content_type="application/pdf",
+            content_type=content_type,
             size_bytes=size_bytes,
             sha256=sha256,
+            # PDFs preview as themselves; images get theirs from the worker.
+            preview_sha256=sha256 if kind == DocumentKind.pdf else None,
+            body_text=body_text,
             status=DocumentStatus.uploaded,
         )
         self.session.add(doc)
         await self.session.flush()
         return doc
+
+    async def children(self, parent_id: uuid.UUID) -> list[Document]:
+        result = await self.session.scalars(
+            self.select_all().where(Document.parent_id == parent_id).order_by(Document.id)
+        )
+        return list(result.all())
 
     async def policy_id_for(self, document_id: uuid.UUID) -> uuid.UUID | None:
         stmt: Any = select(Policy.id).where(

@@ -82,3 +82,22 @@ def test_scanned_to_draft_policy(scanned_pdf: Path) -> None:
     assert v["type"] is PolicyType.car
     assert v["premium_pence"] == 61240
     assert v["renewal_date"] == date(2027, 4, 5)
+
+
+@pytest.mark.parametrize(
+    ("fixture", "typ", "premium"),
+    [
+        ("cic_pdf", PolicyType.critical_illness, 3160),
+        ("ip_pdf", PolicyType.income_protection, 4275),
+        ("combined_pdf", PolicyType.life, 5820),
+    ],
+)
+def test_protection_to_draft_policy(
+    fixture: str, typ: PolicyType, premium: int, request: pytest.FixtureRequest
+) -> None:
+    v = draft_policy_values(extract_pdf(request.getfixturevalue(fixture)).result)
+    assert v["type"] is typ
+    assert v["premium_pence"] == premium
+    assert v["frequency"] is Frequency.monthly
+    assert v["renewal_date"] is None
+    assert v["end_date"] is not None

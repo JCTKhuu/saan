@@ -1,4 +1,10 @@
-from saan.models.documents import Document, DocumentStatus, ExtractedField, Extraction
+from saan.models.documents import (
+    Document,
+    DocumentKind,
+    DocumentStatus,
+    ExtractedField,
+    Extraction,
+)
 from saan.models.policies import (
     FieldCorrection,
     Frequency,
@@ -11,6 +17,7 @@ from saan.models.tenancy import Account, Membership, Role, User
 __all__ = [
     "Account",
     "Document",
+    "DocumentKind",
     "DocumentStatus",
     "ExtractedField",
     "Extraction",

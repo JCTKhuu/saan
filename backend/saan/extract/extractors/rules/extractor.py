@@ -135,14 +135,23 @@ _MONTHLY = _re(
 )
 _PURE_MONEY = _re(rf"^[ \t]*({MONEY_PATTERN})[ \t]*$")
 _PREMIUM_LINE = _re(r"\bpremium\b(?!\s++type)")
-_SKIP_WORDS = _re(r"\b(?:discounts?|savings?|saved|cashback|offers?)\b")
+_SKIP_WORDS = _re(r"\b(?:discounts?|savings?|saved|cashback|offers?|benefits?|sum\s++assured)\b")
 _FREQ_WORD = _re(r"\b(monthly|annual|annually|yearly|per\s++month|per\s++annum)\b")
 _OPEN_END = _re(r"(?:\b(?:for|of|is)|:)\s*+$")
-_COVER_NAME = _re(
+_LIFE_NAME = _re(
     r"\b((?:level|decreasing|increasing|whole\s++of)\s++(?:term\s++)?life\s++cover"
-    r"|critical\s++illness(?:\s++cover)?|income\s++protection(?:\s++cover)?"
-    r"|family\s++income\s++benefit|(?:term\s++)?life\s++(?:cover|insurance))\b"
+    r"|(?:term\s++)?life\s++(?:cover|insurance))\b"
 )
+_CIC_NAME = _re(r"\b(critical\s++illness(?:\s++cover)?)\b")
+_COMBINED = _re(
+    r"\b((?:(?:level|decreasing|increasing)\s++)?life(?:\s++cover)?)\s++(?:and|&|with|plus|\+)\s++"
+    r"critical\s++illness(?:\s++cover)?\b"
+)
+_MAIN_COVER = _re(r"\bmain\s++cover(?:\s++provided)?[ \t]*+:?[ \t]*+\n?[ \t]*+([^\n]{1,80})")
+_IP_NAME = _re(r"\b(income\s++protection)\b")
+_MONTHLY_BENEFIT = _re(r"\bmonthly\s++benefit\b")
+_DEFERRED = _re(r"\bdeferred\s++period\b")
+_DURATION = _re(r"(?<!\d)(\d{1,3})[ \-]?(week|month|day)s?\b")
 _SUM_ASSURED = _re(r"\bsum\s++assured\b")
 _GENERIC_PREMIUM = _re(rf"\bpremium[^\n£]{{0,30}}({MONEY_PATTERN})[^\n]*")
 _FREQ_LABEL = _re(
@@ -189,14 +198,16 @@ _TYPE_KEYWORDS: dict[str, list[tuple[re.Pattern[str], int]]] = {
         (_re(r"\btrip\b|\bholiday\b|\bdestination\b"), 1),
     ],
     "life": [
-        (_re(r"\blife\s++(?:insurance|cover|assurance)\b|\bsum\s++assured\b"), 3),
-        (
-            _re(
-                r"\bbeneficiar(?:y|ies)\b|\bcritical\s++illness\b|\bincome\s++protection\b"
-                r"|\bpersonal\s++protection\b"
-            ),
-            1,
-        ),
+        (_re(r"\blife\s++(?:insurance|cover|assurance)\b"), 3),
+        (_re(r"\bsum\s++assured\b|\bbeneficiar(?:y|ies)\b|\bpersonal\s++protection\b"), 1),
+    ],
+    "critical_illness": [
+        (_re(r"\bcritical\s++illness\b|\bcic\b|\bserious\s++illness\s++cover\b"), 3),
+        (_re(r"\bspecified\s++illness\b"), 3),
+    ],
+    "income_protection": [
+        (_re(r"\bincome\s++protection\b|\bip\s++cover\b|\breplacement\s++income\b"), 3),
+        (_re(r"\bmonthly\s++benefit\b|\bdeferred\s++period\b|\bbenefit\s++period\b"), 1),
     ],
     "gadget": [
         (_re(r"\bgadgets?\b|\bmobile\s++phone\b|\bsmart\s*+phone\b"), 3),
@@ -231,17 +242,18 @@ class RulesExtractor:
                 )
 
         type_hit = self._type(pages)
-        is_life = type_hit is not None and type_hit.value == "life"
+        typ = type_hit.value if type_hit else None
+        fixed = typ in ("life", "critical_illness", "income_protection")
         add("type", type_hit)
         add("provider", self._provider(pages))
         add("policy_number", self._policy_number(pages))
-        add("insured_item", self._insured_item(pages, is_life))
+        add("insured_item", self._insured_item(pages, typ))
 
         premium, frequency = self._premium(pages)
         add("premium_pence", premium)
         add("frequency", frequency)
 
-        start, renewal, end, term = self._dates(pages, is_life)
+        start, renewal, end, term = self._dates(pages, fixed)
         add("start_date", start)
         add("renewal_date", renewal)
         add("end_date", end)
@@ -367,36 +379,89 @@ class RulesExtractor:
                     return find_money_pence(m[1])[0]
         return None
 
-    def _life_item(self, pages: list[str]) -> _Hit | None:
-        name: str | None = None
-        sum_p: int | None = None
-        page, snippet = 1, ""
+    def _sum_assured(self, pages: list[str]) -> tuple[int, int, str] | None:
         for pno, text in enumerate(pages, 1):
-            if name is None:
-                m = _COVER_NAME.search(text)
-                if m:
-                    name = " ".join(m[1].split()).title()
-                    page, snippet = pno, _line_of(text, m.start())
-            if sum_p is None:
-                lines = [ln.strip() for ln in text.split("\n")]
-                for i, line in enumerate(lines):
-                    if _SUM_ASSURED.search(line):
-                        sum_p = self._money_near(lines, i, bool(_OPEN_END.search(line)))
-                        if sum_p is not None:
-                            if name is None:
-                                page, snippet = pno, line[:160]
-                            break
-        if name and sum_p is not None:
-            return _Hit(f"{name}, {self._fmt_pence(sum_p)} sum assured", 0.85, page, snippet)
-        if name:
-            return _Hit(name, 0.7, page, snippet)
-        if sum_p is not None:
-            return _Hit(f"{self._fmt_pence(sum_p)} sum assured", 0.6, page, snippet)
+            lines = [ln.strip() for ln in text.split("\n")]
+            for i, line in enumerate(lines):
+                if _SUM_ASSURED.search(line):
+                    pence = self._money_near(lines, i, bool(_OPEN_END.search(line)))
+                    if pence is not None:
+                        return pence, pno, line[:160]
         return None
 
-    def _insured_item(self, pages: list[str], is_life: bool = False) -> _Hit | None:
-        if is_life and (life := self._life_item(pages)) is not None:
-            return life
+    @staticmethod
+    def _first_match(
+        pages: list[str], pattern: re.Pattern[str]
+    ) -> tuple[re.Match[str], int, str] | None:
+        for pno, text in enumerate(pages, 1):
+            m = pattern.search(text)
+            if m:
+                return m, pno, _line_of(text, m.start())
+        return None
+
+    def _income_protection_item(self, pages: list[str]) -> _Hit | None:
+        benefit: int | None = None
+        deferred: str | None = None
+        page, snippet = 1, ""
+        for pno, text in enumerate(pages, 1):
+            lines = [ln.strip() for ln in text.split("\n")]
+            for i, line in enumerate(lines):
+                if benefit is None and _MONTHLY_BENEFIT.search(line):
+                    benefit = self._money_near(lines, i, bool(_OPEN_END.search(line)))
+                    if benefit is not None:
+                        page, snippet = pno, line[:160]
+                if deferred is None and _DEFERRED.search(line):
+                    for j in (i, i + 1, i - 1):
+                        if 0 <= j < len(lines) and (d := _DURATION.search(lines[j])):
+                            deferred = f"{d[1]}-{d[2].lower()} deferred period"
+                            break
+        named = self._first_match(pages, _IP_NAME)
+        if named and not snippet:
+            page, snippet = named[1], named[2]
+        parts = ["Income Protection"]
+        if benefit is not None:
+            parts.append(f"{self._fmt_pence(benefit)}/month benefit")
+        if deferred:
+            parts.append(deferred)
+        if len(parts) == 1 and not named:
+            return None
+        return _Hit(", ".join(parts), 0.85 if benefit is not None else 0.7, page, snippet)
+
+    def _cover_item(self, pages: list[str], typ: str) -> _Hit | None:
+        """Cover names plus sum assured for life / critical illness schedules."""
+        suffix = " sum assured"
+        name: str | None = None
+        page, snippet = 1, ""
+        comb = self._first_match(pages, _COMBINED)
+        life = self._first_match(pages, _LIFE_NAME)
+        cic = self._first_match(pages, _CIC_NAME)
+        if comb:
+            lead = re.sub(r"\s*+cover$", "", " ".join(comb[0][1].split()), flags=re.I).title()
+            name, page, snippet, suffix = f"{lead} & Critical Illness Cover", comb[1], comb[2], ""
+        elif typ == "life" and life and cic:
+            lead = re.sub(r"\s*+cover$", "", " ".join(life[0][1].split()), flags=re.I).title()
+            name, page, snippet, suffix = f"{lead} & Critical Illness Cover", life[1], life[2], ""
+        elif typ == "critical_illness" and cic:
+            name, page, snippet = " ".join(cic[0][1].split()).title(), cic[1], cic[2]
+            if not name.lower().endswith("cover"):
+                name += " Cover"
+        elif life:
+            name, page, snippet = " ".join(life[0][1].split()).title(), life[1], life[2]
+        sa = self._sum_assured(pages)
+        if name and sa:
+            return _Hit(f"{name}, {self._fmt_pence(sa[0])}{suffix}", 0.85, page, snippet)
+        if name:
+            return _Hit(name, 0.7, page, snippet)
+        if sa:
+            return _Hit(f"{self._fmt_pence(sa[0])} sum assured", 0.6, sa[1], sa[2])
+        return None
+
+    def _insured_item(self, pages: list[str], typ: str | None = None) -> _Hit | None:
+        if typ == "income_protection":
+            if (ip := self._income_protection_item(pages)) is not None:
+                return ip
+        elif typ in ("life", "critical_illness") and (cover := self._cover_item(pages, typ)):
+            return cover
         best: _Hit | None = None
         for pno, text in enumerate(pages, 1):
             for pattern, strength in _ITEM_LABELS:
@@ -433,8 +498,14 @@ class RulesExtractor:
         if "home" in scores and "contents" in scores:
             scores["home"] += scores.pop("contents")
             strong.add("home")
+        if _COMBINED.search(full):  # "Life and Critical Illness Cover" names both
+            scores["life"] = scores.get("life", 0) + 3
+            strong.update(("life", "critical_illness"))
         ranked = sorted(scores.items(), key=lambda kv: -kv[1])
         top_type, top = ranked[0]
+        if "life" in strong and "critical_illness" in strong:
+            top_type = self._main_cover(full)
+            top = scores[top_type]
         total = sum(scores.values())
         conf = 0.45 + 0.5 * (top / total) * min(1.0, top / 6)
         if top_type not in strong:
@@ -447,6 +518,22 @@ class RulesExtractor:
                 break
         pno = self._page_of(pages, idx)
         return _Hit(top_type, conf, pno, _line_of(full, idx))
+
+    @staticmethod
+    def _main_cover(full: str) -> str:
+        """Life vs critical illness when both are named: the main/first cover wins."""
+        m = _MAIN_COVER.search(full)
+        if m:
+            has_life = _LIFE_NAME.search(m[1]) or _COMBINED.search(m[1])
+            has_cic = _CIC_NAME.search(m[1])
+            if has_life or (not has_cic and _LIFE_NAME.search(full)):
+                return "life"
+            if has_cic:
+                return "critical_illness"
+        life, cic = _LIFE_NAME.search(full), _CIC_NAME.search(full)
+        if cic and (not life or cic.start() < life.start()) and not _COMBINED.search(full):
+            return "critical_illness"
+        return "life"
 
     @staticmethod
     def _page_of(pages: list[str], idx: int) -> int:
@@ -575,7 +662,7 @@ class RulesExtractor:
         return premium, frequency
 
     def _dates(
-        self, pages: list[str], is_life: bool
+        self, pages: list[str], fixed: bool
     ) -> tuple[_Hit | None, _Hit | None, _Hit | None, _Hit | None]:
         """Returns start, renewal, end, policy term (years)."""
         start = renewal = end_label = term = None
@@ -626,7 +713,7 @@ class RulesExtractor:
             term_months = round(
                 (date.fromisoformat(end.value) - date.fromisoformat(start.value)).days / 30.44
             )
-        fixed_term = is_life or (term_months is not None and term_months > 13)
+        fixed_term = fixed or (term_months is not None and term_months > 13)
 
         if renewal is None and not fixed_term:
             if end_label is not None:  # "Expiry date" etc. on an annual policy

@@ -2,14 +2,10 @@
 	export interface Option<V> {
 		value: V;
 		label: string;
-		disabled?: boolean;
-		hint?: string;
-		badge?: string;
 	}
 </script>
 
 <script lang="ts" generics="T extends string">
-	import Badge from './Badge.svelte';
 	// Radio group styled as a segmented control; arrow keys work natively.
 	let {
 		options,
@@ -21,18 +17,9 @@
 
 <div class="seg" role="radiogroup" aria-label={label}>
 	{#each options as opt (opt.value)}
-		<label class:disabled={opt.disabled} title={opt.hint}>
-			<input
-				type="radio"
-				class="visually-hidden"
-				{name}
-				value={opt.value}
-				disabled={opt.disabled}
-				bind:group={value}
-			/>
-			<span class="opt">
-				{opt.label}{#if opt.badge}<Badge>{opt.badge}</Badge>{/if}
-			</span>
+		<label>
+			<input type="radio" class="visually-hidden" {name} value={opt.value} bind:group={value} />
+			<span class="opt">{opt.label}</span>
 		</label>
 	{/each}
 </div>
@@ -75,13 +62,5 @@
 	}
 	input:focus-visible + .opt {
 		box-shadow: var(--focus);
-	}
-	.disabled {
-		cursor: not-allowed;
-	}
-	.disabled .opt,
-	.disabled:hover .opt {
-		color: var(--muted);
-		opacity: 0.6;
 	}
 </style>

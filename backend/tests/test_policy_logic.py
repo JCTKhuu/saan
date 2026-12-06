@@ -183,3 +183,24 @@ def test_user_error_messages_never_leak_raw_text() -> None:
     assert "pages" in user_error_message(PdfTooLongError("x"))
     assert "readable" in user_error_message(InvalidPdfError("x"))
     assert user_error_message(ValueError("/srv/secret/path")) == "Processing failed"
+
+
+def test_policy_out_sources_camel_case() -> None:
+    p = SimpleNamespace(
+        id=uuid.uuid7(), document_id=None, type=PolicyType.life, provider="A", policy_number="",
+        insured_item="", premium_pence=None, frequency=Frequency.monthly, start_date=None,
+        renewal_date=None, end_date=None, excess_pence=None, status=PolicyStatus.draft,
+    )  # fmt: skip
+    out = PolicyOut.from_model(
+        p, {}, {"policy_number": (2, "Policy no. X1"), "end_date": (None, None)}
+    )  # type: ignore[arg-type]
+    d = out.model_dump(mode="json", by_alias=True)
+    assert d["sources"] == {
+        "policyNumber": {"page": 2, "snippet": "Policy no. X1"},
+        "endDate": {"page": None, "snippet": None},
+    }
+
+
+def test_new_policy_types_accepted() -> None:
+    assert PolicyPatch.model_validate({"type": "critical_illness"}).updates()["type"]
+    assert PolicyPatch.model_validate({"type": "income_protection"}).updates()["type"]

@@ -18,6 +18,8 @@ export const POLICY_TYPES = [
 	'pet',
 	'travel',
 	'life',
+	'critical_illness',
+	'income_protection',
 	'gadget',
 	'other'
 ] as const;
@@ -45,6 +47,8 @@ export interface Policy {
 	documentId?: string | null;
 	/** Parser confidence per extracted field, 0–1; fields not found are absent. */
 	confidence?: Partial<Record<PolicyField, number>>;
+	/** Page and snippet each field was read from; absent for older or manual policies. */
+	sources?: PolicySources;
 }
 
 export const POLICY_FIELDS = [
@@ -60,17 +64,35 @@ export const POLICY_FIELDS = [
 	'excessPence'
 ] as const;
 export type PolicyField = (typeof POLICY_FIELDS)[number];
+/** Where a field was read from: 1-based page and the matched text. */
+export interface FieldSource {
+	page: number | null;
+	snippet: string | null;
+}
+export type PolicySources = Partial<Record<PolicyField, FieldSource>>;
 export type PolicyUpdate = Partial<Pick<Policy, PolicyField>>;
 
 /** Per-field messages; `form` holds errors not tied to one field. */
 export type FieldErrors = Partial<Record<PolicyField | 'form', string>>;
 
-export type DocumentStatus = 'uploaded' | 'processing' | 'parsed' | 'failed';
+/** `split`: an email parent that has been divided into children, which carry their own status. */
+export type DocumentStatus = 'uploaded' | 'processing' | 'parsed' | 'failed' | 'split';
+export type DocumentKind = 'pdf' | 'image' | 'email' | 'email_body';
 
 export interface UploadResult {
 	id: string;
 	filename: string;
 	status: DocumentStatus;
+	duplicate: boolean;
+	kind?: DocumentKind;
+}
+
+export interface DocumentChild {
+	id: string;
+	filename: string;
+	kind: DocumentKind;
+	status: DocumentStatus;
+	policyId: string | null;
 	duplicate: boolean;
 }
 
@@ -82,6 +104,14 @@ export interface DocumentInfo {
 	pageCount: number | null;
 	policyId: string | null;
 	createdAt: string;
+	kind: DocumentKind;
+	parentId: string | null;
+	/** True when `getDocumentPreview` has a PDF to show. */
+	hasPreview: boolean;
+	/** Email attachments and body; empty for other kinds. */
+	children: DocumentChild[];
+	/** Unsupported attachments dropped from an email; null for other kinds. */
+	skippedAttachments: number | null;
 }
 
 /** Thrown when the selected backend does not support an operation yet. */
@@ -140,4 +170,8 @@ export interface Backend {
 	getDocument(id: string): Promise<DocumentInfo>;
 	/** URL to download the original file, or null if this backend has none. */
 	documentFileUrl(id: string): string | null;
+	/** Bytes of the preview PDF. Rejects with ApiError 404 when there is none. */
+	getDocumentPreview(id: string): Promise<ArrayBuffer>;
+	/** Text of an `email_body` document. */
+	getDocumentText(id: string): Promise<string>;
 }

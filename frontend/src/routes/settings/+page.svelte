@@ -14,14 +14,7 @@
 
 	const options = [
 		{ value: 'remote' as const, label: 'Server' },
-		{ value: 'demo' as const, label: 'Demo' },
-		{
-			value: 'local' as const,
-			label: 'This device',
-			badge: 'Soon',
-			disabled: true,
-			hint: 'On-device storage is planned'
-		}
+		{ value: 'demo' as const, label: 'Demo' }
 	];
 
 	const descriptions: Record<BackendMode, string> = {

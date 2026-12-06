@@ -50,7 +50,18 @@
 						"application/pdf",
 						"message/rfc822",
 						"application/vnd.ms-outlook",
-						"image/*"
+						"image/jpeg",
+						"image/png",
+						"image/heic",
+						"image/heif",
+						".pdf",
+						".eml",
+						".msg",
+						".jpg",
+						".jpeg",
+						".png",
+						".heic",
+						".heif"
 					]
 				}
 			]

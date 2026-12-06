@@ -12,7 +12,7 @@ from sqlalchemy.exc import IntegrityError
 from saan.api.deps import get_documents_repo, get_enqueue, get_store
 from saan.config import Settings
 from saan.main import create_app
-from saan.models import DocumentStatus
+from saan.models import DocumentKind, DocumentStatus
 
 PDF = b"%PDF-1.7\n" + b"x" * 100
 
@@ -27,13 +27,13 @@ class FakeRepo:
     async def get_by_sha256(self, sha: str) -> Any:
         return next((d for d in self.docs.values() if d.sha256 == sha), None)
 
-    async def create(self, *, filename: str, size_bytes: int, sha256: str) -> Any:
+    async def create(self, *, filename: str, size_bytes: int, sha256: str, **extra: Any) -> Any:
         if self.race_once:
             # Simulate a concurrent identical upload committing first.
             self.race_once = False
-            await self._insert(filename, size_bytes, sha256)
+            await self._insert(filename, size_bytes, sha256, extra)
             raise IntegrityError("insert", {}, Exception("dup"))
-        return await self._insert(filename, size_bytes, sha256)
+        return await self._insert(filename, size_bytes, sha256, extra)
 
     async def needs_reprocess(self, doc: Any) -> bool:
         return bool(doc.status == DocumentStatus.failed or getattr(doc, "no_policy", False))
@@ -45,13 +45,24 @@ class FakeRepo:
     async def rollback(self) -> None:
         self.rollbacks += 1
 
-    async def _insert(self, filename: str, size_bytes: int, sha256: str) -> Any:
+    async def children(self, _parent_id: uuid.UUID) -> list[Any]:
+        return [d for d in self.docs.values() if d.parent_id == _parent_id]
+
+    async def _insert(self, filename: str, size_bytes: int, sha256: str, extra: dict) -> Any:  # type: ignore[type-arg]
         d = SimpleNamespace(
+            kind=extra.get("kind", DocumentKind.pdf),
+            parent_id=extra.get("parent_id"),
+            body_text=extra.get("body_text"),
+            split_info=None,
+            skipped_attachments=None,
+            preview_sha256=sha256
+            if extra.get("kind", DocumentKind.pdf) == DocumentKind.pdf
+            else None,
             id=uuid.uuid7(),
             filename=filename,
             size_bytes=size_bytes,
             sha256=sha256,
-            content_type="application/pdf",
+            content_type=extra.get("content_type", "application/pdf"),
             status=DocumentStatus.uploaded,
             error=None,
             page_count=None,
@@ -193,7 +204,13 @@ async def test_get_document_camel_case_and_404(env: Any) -> None:
     c, *_ = env
     doc = (await c.post("/api/documents", files=_files(("a.pdf", PDF)))).json()[0]
     body = (await c.get(f"/api/documents/{doc['id']}")).json()
-    assert set(body) == {"id", "filename", "status", "error", "pageCount", "policyId", "createdAt"}
+    assert set(body) == {
+        "id", "filename", "kind", "parentId", "hasPreview", "children", "skippedAttachments",
+        "status", "error", "pageCount", "policyId", "createdAt",
+    }  # fmt: skip
+    assert body["kind"] == "pdf"
+    assert body["hasPreview"] is True
+    assert body["children"] == []
     assert (await c.get(f"/api/documents/{uuid.uuid7()}")).status_code == 404
     assert (await c.get(f"/api/documents/{uuid.uuid7()}/file")).status_code == 404
 
@@ -256,3 +273,90 @@ async def test_other_storage_oserror_is_500(env: Any) -> None:
     r = await c.post("/api/documents", files=_files(("a.pdf", PDF)))
     assert r.status_code == 500
     assert r.json() == {"detail": "Storage error"}
+
+
+JPEG = b"\xff\xd8\xff\xe0" + b"\x00" * 64
+EML = b"From: a@example.test\r\nSubject: Policy\r\nMIME-Version: 1.0\r\n\r\nbody"
+MSG = bytes.fromhex("D0CF11E0A1B11AE1") + b"\x00" * 64
+
+
+async def test_upload_kinds(env: Any) -> None:
+    c, repo, *_ = env
+    files = [
+        ("files", ("p.jpg", JPEG, "image/jpeg")),
+        ("files", ("m.eml", EML, "message/rfc822")),
+        ("files", ("o.msg", MSG, "application/octet-stream")),
+    ]
+    r = await c.post("/api/documents", files=files)
+    assert r.status_code == 201, r.text
+    assert [i["kind"] for i in r.json()] == ["image", "email", "email"]
+    types = [d.content_type for d in repo.docs.values()]
+    assert types == ["image/jpeg", "message/rfc822", "application/vnd.ms-outlook"]
+
+
+async def test_kind_rejections(env: Any) -> None:
+    c, *_ = env
+    # .msg magic without .msg extension; RFC822-looking text without .eml/content-type.
+    for name, data in [("o.bin", MSG), ("m.txt", EML), ("t.txt", b"hello world")]:
+        r = await c.post("/api/documents", files=[("files", (name, data, "text/plain"))])
+        assert r.status_code == 415, name
+
+
+async def test_image_over_limit_413(env: Any) -> None:
+    c, *_ = env
+    r = await c.post(
+        "/api/documents", files=[("files", ("p.jpg", JPEG + b"0" * (1024 * 1024), "image/jpeg"))]
+    )
+    assert r.status_code == 413
+
+
+async def test_preview_and_text_endpoints(env: Any) -> None:
+    c, repo, store, _ = env
+    pdf = (await c.post("/api/documents", files=_files(("a.pdf", PDF)))).json()[0]
+    r = await c.get(f"/api/documents/{pdf['id']}/preview")
+    assert r.status_code == 200
+    assert r.content == PDF
+    assert r.headers["content-type"] == "application/pdf"
+    assert r.headers["content-disposition"].startswith("attachment")
+    assert r.headers["x-content-type-options"] == "nosniff"
+    assert r.headers["cache-control"] == "private, no-store"
+    assert (await c.get(f"/api/documents/{pdf['id']}/text")).status_code == 404
+
+    img = (await c.post("/api/documents", files=[("files", ("p.jpg", JPEG, "image/jpeg"))])).json()[
+        0
+    ]
+    assert (await c.get(f"/api/documents/{img['id']}/preview")).status_code == 404
+    repo.docs[uuid.UUID(img["id"])].preview_sha256 = store.put(b"%PDF-converted")
+    assert (await c.get(f"/api/documents/{img['id']}/preview")).content == b"%PDF-converted"
+
+    body = await repo.create(
+        filename="b", size_bytes=3, sha256="x" * 64, kind=DocumentKind.email_body, body_text="hi £5"
+    )
+    r = await c.get(f"/api/documents/{body.id}/text")
+    assert r.json() == {"text": "hi £5"}
+    assert r.headers["cache-control"] == "private, no-store"
+    assert (await c.get(f"/api/documents/{body.id}/preview")).status_code == 404
+
+
+async def test_email_children_serialised(env: Any) -> None:
+    c, repo, *_ = env
+    mail = (
+        await c.post("/api/documents", files=[("files", ("m.eml", EML, "message/rfc822"))])
+    ).json()[0]
+    parent = repo.docs[uuid.UUID(mail["id"])]
+    parent.status = DocumentStatus.split_
+    child = await repo.create(filename="a.pdf", size_bytes=1, sha256="a" * 64, parent_id=parent.id)
+    other = await repo.create(filename="old.pdf", size_bytes=1, sha256="b" * 64)
+    parent.skipped_attachments = 2
+    parent.split_info = {"duplicates": [{"id": str(other.id)}]}
+    body = (await c.get(f"/api/documents/{parent.id}")).json()
+    assert body["status"] == "split"
+    assert body["skippedAttachments"] == 2
+    assert body["hasPreview"] is False
+    assert [(x["id"], x["duplicate"]) for x in body["children"]] == [
+        (str(child.id), False),
+        (str(other.id), True),
+    ]
+    assert set(body["children"][0]) == {"id", "filename", "kind", "status", "policyId", "duplicate"}
+    kid = (await c.get(f"/api/documents/{child.id}")).json()
+    assert kid["parentId"] == str(parent.id)

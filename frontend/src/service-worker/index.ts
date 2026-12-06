@@ -4,10 +4,22 @@ import { version } from '$app/env';
 import { CACHE as PENDING_CACHE, stashFiles } from '#lib/shared-files.js';
 
 const CACHE = `shell-${version}`;
-const SHELL = [...immutable.map((f) => f.path), ...assets.map((f) => f.path), '/index.html'];
+const ALL = [...immutable.map((f) => f.path), ...assets.map((f) => f.path), '/index.html'];
+// pdf.js and its worker are large and need the server anyway: load them on demand, uncached.
+const EXCLUDE_LIST = '/_app/precache-exclude.json';
+const EXCLUDE_PATTERN = /pdf\.worker|pdfjs/;
+let SHELL = ALL.filter((p) => !EXCLUDE_PATTERN.test(p));
+
+async function precache() {
+	const excluded = await fetch(EXCLUDE_LIST)
+		.then((r) => (r.ok ? (r.json() as Promise<string[]>) : []))
+		.catch(() => []);
+	SHELL = ALL.filter((p) => !EXCLUDE_PATTERN.test(p) && !excluded.includes(p));
+	await (await caches.open(CACHE)).addAll(SHELL);
+}
 
 sw.addEventListener('install', (e) => {
-	e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)));
+	e.waitUntil(precache());
 	void sw.skipWaiting();
 });
 

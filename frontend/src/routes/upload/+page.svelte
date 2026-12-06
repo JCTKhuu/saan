@@ -3,6 +3,7 @@
 	import { resolve } from '$app/paths';
 	import CloudUpload from '@lucide/svelte/icons/cloud-upload';
 	import FileText from '@lucide/svelte/icons/file-text';
+	import Mail from '@lucide/svelte/icons/mail';
 	import Share2 from '@lucide/svelte/icons/share-2';
 	import X from '@lucide/svelte/icons/x';
 	import ArrowRight from '@lucide/svelte/icons/arrow-right';
@@ -10,15 +11,23 @@
 	import { serviceStatus } from '#lib/service-status.svelte.js';
 	import { clearStashedFiles, readStashedFiles } from '#lib/shared-files.js';
 	import { formatBytes } from '#lib/format.js';
-	import { uploadErrorMessage, waitForDocument } from '#lib/upload.js';
+	import {
+		ACCEPT,
+		FORMAT_CHIPS,
+		childRows,
+		isAcceptedFile,
+		uploadErrorMessage,
+		skippedNote,
+		waitForDocument,
+		type ChildRow
+	} from '#lib/upload.js';
+	import type { DocumentInfo } from '#lib/backend/types.js';
 	import Badge, { type Tone } from '#lib/ui/Badge.svelte';
 	import Button from '#lib/ui/Button.svelte';
 	import Card from '#lib/ui/Card.svelte';
 	import PageHeader from '#lib/ui/PageHeader.svelte';
 
-	const ACCEPT = '.pdf,application/pdf';
-
-	type State = 'queued' | 'uploading' | 'processing' | 'parsed' | 'failed';
+	type State = 'queued' | 'uploading' | 'processing' | 'parsed' | 'split' | 'failed';
 	interface Item {
 		key: string;
 		file: File;
@@ -27,6 +36,8 @@
 		duplicate: boolean;
 		error: string | null;
 		policyId: string | null;
+		children: ChildRow[];
+		skipped: number | null;
 	}
 
 	const LABELS: Record<State, { text: string; tone: Tone }> = {
@@ -34,6 +45,7 @@
 		uploading: { text: 'Uploading…', tone: 'primary' },
 		processing: { text: 'Reading…', tone: 'primary' },
 		parsed: { text: 'Parsed', tone: 'ok' },
+		split: { text: 'Email read', tone: 'ok' },
 		failed: { text: 'Failed', tone: 'danger' }
 	};
 
@@ -72,6 +84,7 @@
 	function add(files: Iterable<File> | null | undefined, shared = false) {
 		if (!files) return;
 		for (const file of files) {
+			if (!isAcceptedFile(file)) continue;
 			const key = keyOf(file);
 			if (items.some((i) => i.key === key)) continue;
 			items.push({
@@ -81,7 +94,9 @@
 				state: 'queued',
 				duplicate: false,
 				error: null,
-				policyId: null
+				policyId: null,
+				children: [],
+				skipped: null
 			});
 		}
 	}
@@ -101,12 +116,42 @@
 					if (d.status === 'processing' || d.status === 'uploaded') item.state = 'processing';
 				}
 			});
-			item.state = doc.status === 'parsed' ? 'parsed' : 'failed';
+			item.state = doc.status === 'parsed' ? 'parsed' : doc.status === 'split' ? 'split' : 'failed';
 			item.policyId = doc.policyId;
 			item.error = doc.error;
+			if (doc.status === 'split') {
+				item.children = childRows(doc.children);
+				item.skipped = doc.skippedAttachments;
+				// Each child is parsed on its own, so poll them independently.
+				await Promise.all(item.children.map((c) => pollChild(item, c.id)));
+			}
 		} catch (e) {
 			if (controller.signal.aborted) return;
 			item.state = 'failed';
+			item.error = uploadErrorMessage(e);
+		}
+	}
+
+	async function pollChild(item: Item, id: string) {
+		const row = () => item.children.find((c) => c.id === id);
+		const update = (d: DocumentInfo) => {
+			const r = row();
+			if (!r) return;
+			r.state = d.status === 'parsed' ? 'parsed' : d.status === 'failed' ? 'failed' : 'processing';
+			r.policyId = d.policyId;
+		};
+		try {
+			update(
+				await waitForDocument(getBackend(), id, {
+					signal: controller.signal,
+					check: workerCheck,
+					onUpdate: update
+				})
+			);
+		} catch (e) {
+			if (controller.signal.aborted) return;
+			const r = row();
+			if (r) r.state = 'failed';
 			item.error = uploadErrorMessage(e);
 		}
 	}
@@ -150,8 +195,7 @@
 	<span class="drop-title">Drop files here, or <u>browse</u></span>
 	<span class="muted">Up to 10 documents, 20 MB each</span>
 	<span class="formats" aria-label="Accepted formats">
-		<Badge>PDF</Badge>
-		<span class="muted small">Emails and photos coming later</span>
+		{#each FORMAT_CHIPS as chip (chip)}<Badge>{chip}</Badge>{/each}
 	</span>
 </label>
 
@@ -195,6 +239,40 @@
 							</Button>
 						{/if}
 					</li>
+					{#if skippedNote(item.skipped)}
+						<li class="children-row muted small">{skippedNote(item.skipped)}</li>
+					{/if}
+					{#if item.children.length}
+						<li class="children-row">
+							<ul class="children" aria-label="Contents of {item.file.name}">
+								{#each item.children as child (child.id)}
+									{@const cl = LABELS[child.state]}
+									<li>
+										{#if child.kind === 'email_body'}
+											<Mail aria-hidden="true" />
+										{:else}
+											<FileText aria-hidden="true" />
+										{/if}
+										<span class="fname">
+											<span class="name">{child.filename}</span>
+											{#if child.duplicate}
+												<span class="meta muted">already uploaded</span>
+											{/if}
+										</span>
+										{#if child.state === 'parsed' && child.policyId}
+											<a class="review" href={resolve('/review/[id]', { id: child.policyId })}>
+												Review <ArrowRight aria-hidden="true" />
+											</a>
+										{:else}
+											<Badge tone={cl.tone}>{cl.text}</Badge>
+										{/if}
+									</li>
+								{/each}
+							</ul>
+						</li>
+					{:else if item.state === 'split'}
+						<li class="children-row muted small">Nothing to review was found in this email.</li>
+					{/if}
 				{/each}
 			</ul>
 		</Card>
@@ -287,7 +365,7 @@
 		margin: 0;
 		padding: 0;
 	}
-	.files li {
+	.files > li:not(.children-row) {
 		display: flex;
 		align-items: center;
 		gap: 0.75rem;
@@ -295,7 +373,29 @@
 		padding: 0.4rem 0.6rem 0.4rem 1rem;
 		font-size: var(--fs-sm);
 	}
-	.files li + li {
+	.children-row {
+		padding: 0 0.6rem 0.5rem 2.75rem;
+	}
+	.children {
+		list-style: none;
+		margin: 0;
+		padding: 0;
+		border-left: 2px solid var(--border);
+	}
+	.children li {
+		display: flex;
+		align-items: center;
+		gap: 0.75rem;
+		min-height: 2.75rem;
+		padding: 0.3rem 0.5rem 0.3rem 0.75rem;
+	}
+	.children li > :global(svg) {
+		flex: none;
+		width: 1.1rem;
+		height: 1.1rem;
+		color: var(--muted);
+	}
+	.files > li + li {
 		border-top: 1px solid var(--border);
 	}
 	.files li > :global(svg) {

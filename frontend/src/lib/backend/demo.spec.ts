@@ -10,10 +10,10 @@ describe('DemoBackend', () => {
 		return Math.round((new Date(y, m - 1, d).getTime() - now.getTime()) / 86_400_000);
 	};
 
-	it('returns 6-8 well-formed policies', async () => {
+	it('returns 6-10 well-formed policies', async () => {
 		const list = await demo.listPolicies();
 		expect(list.length).toBeGreaterThanOrEqual(6);
-		expect(list.length).toBeLessThanOrEqual(8);
+		expect(list.length).toBeLessThanOrEqual(10);
 		expect(new Set(list.map((p) => p.id)).size).toBe(list.length);
 		for (const p of list) {
 			expect(POLICY_TYPES).toContain(p.type);
@@ -35,6 +35,10 @@ describe('DemoBackend', () => {
 		expect(active.some((p) => days(p.renewalDate) > 14 && days(p.renewalDate) <= 60)).toBe(true);
 		const draft = list.find((p) => p.status === 'draft');
 		expect(Object.values(draft?.confidence ?? {}).some((c) => c < 0.7)).toBe(true);
+		for (const t of ['life', 'critical_illness', 'income_protection'] as const) {
+			const fixed = list.find((p) => p.type === t);
+			expect(fixed).toMatchObject({ renewalDate: null, endDate: expect.any(String) as string });
+		}
 		const term = list.find((p) => p.type === 'life');
 		expect(term).toMatchObject({ renewalDate: null, endDate: expect.any(String) as string });
 	});
@@ -82,8 +86,35 @@ describe('DemoBackend upload simulation', () => {
 		const [first] = await b.uploadDocuments([pdf()]);
 		const [dup] = await b.uploadDocuments([pdf()]);
 		expect(dup).toMatchObject({ id: first.id, duplicate: true });
-		const [img] = await b.uploadDocuments([new File(['x'], 'photo.jpg', { type: 'image/jpeg' })]);
+		const [img] = await b.uploadDocuments([new File(['x'], 'notes.txt', { type: 'text/plain' })]);
 		expect(img.status).toBe('failed');
-		expect((await b.getDocument(img.id)).error).toMatch(/PDF/);
+		expect((await b.getDocument(img.id)).error).toMatch(/Unsupported/);
+	});
+
+	it('splits an email into children that parse on their own', async () => {
+		const b = new DemoBackend(new Date(2026, 11, 6), 1000);
+		const [res] = await b.uploadDocuments([new File(['From: a'], 'renewal.eml')]);
+		expect(res.kind).toBe('email');
+		await vi.advanceTimersByTimeAsync(1000);
+		const parent = await b.getDocument(res.id);
+		expect(parent.status).toBe('split');
+		expect(parent.skippedAttachments).toBe(1);
+		expect(parent.children.map((c) => c.kind)).toEqual(['pdf', 'email_body']);
+		await vi.advanceTimersByTimeAsync(2000);
+		const done = await b.getDocument(res.id);
+		expect(done.children.every((c) => c.status === 'parsed' && c.policyId)).toBe(true);
+		const body = done.children[1];
+		expect(await b.getDocumentText(body.id)).toContain('Willowmere');
+		await expect(b.getDocumentText(res.id)).rejects.toThrow();
+	});
+
+	it('serves the sample PDF for previewable docs only', async () => {
+		const bytes = new ArrayBuffer(8);
+		vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, arrayBuffer: () => bytes }));
+		const b = new DemoBackend(new Date(), 1000);
+		expect(await b.getDocumentPreview('demo-doc-sample')).toBe(bytes);
+		const [em] = await b.uploadDocuments([new File(['x'], 'a.eml')]);
+		await expect(b.getDocumentPreview(em.id)).rejects.toThrow('No preview');
+		vi.unstubAllGlobals();
 	});
 });

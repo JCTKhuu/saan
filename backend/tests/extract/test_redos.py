@@ -14,6 +14,8 @@ LABELS = [
     "Your Larkfield Personal Protection", "Premium type", "Monthly premium for",
     "Level Life Cover", "Critical illness cover", "Sum assured", "Sum assured £",
     "Larkfield Assurance Limited is authorised by", "Registered in England",
+    "Main cover provided", "Monthly benefit", "Deferred period", "Life and Critical Illness",
+    "Level Life and Critical Illness Cover with", "Income protection", "Benefit period",
 ]  # fmt: skip
 FILLERS = [
     "Aa " * 4,

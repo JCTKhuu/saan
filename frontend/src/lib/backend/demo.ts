@@ -1,8 +1,11 @@
 import { confirmErrors } from '../policies';
+import { fileKind } from '../upload';
 import {
+	ApiError,
 	ValidationError,
 	type Backend,
 	type DocumentInfo,
+	type DocumentKind,
 	type Health,
 	type Policy,
 	type PolicyField,
@@ -16,6 +19,17 @@ function isoOffset(now: Date, days: number): string {
 	const p = (n: number) => String(n).padStart(2, '0');
 	return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
 }
+
+const SAMPLE_DOC = 'demo-doc-sample';
+const SAMPLE_PDF_URL = '/sample-policy.pdf';
+const SAMPLE_EMAIL_TEXT = `Hello,
+
+Your Willowmere Insurance renewal is coming up.
+Policy number: WM-EML-3321
+Your premium is £12.40 a month.
+
+Thanks,
+The Willowmere team (invented sample email)`;
 
 type Seed = Omit<Policy, 'startDate' | 'renewalDate' | 'endDate'> & {
 	/** Days until renewal, or until the end of fixed-term cover when `fixedTerm`. */
@@ -102,6 +116,34 @@ const SEEDS: Seed[] = [
 		fixedTerm: true
 	},
 	{
+		id: 'demo-cic',
+		type: 'critical_illness',
+		provider: 'Ashvale Life',
+		policyNumber: 'AVA-CIC-3318840',
+		insuredItem: 'Critical illness, £80,000 over 20 years',
+		premiumPence: 2450,
+		frequency: 'monthly',
+		excessPence: null,
+		status: 'active',
+		renewsIn: 17 * 365,
+		termDays: 20 * 365,
+		fixedTerm: true
+	},
+	{
+		id: 'demo-ip',
+		type: 'income_protection',
+		provider: 'Northgate Insurance',
+		policyNumber: 'NG-IP-640027',
+		insuredItem: 'Income protection, £2,000/month, 13-week deferred period',
+		premiumPence: 3150,
+		frequency: 'monthly',
+		excessPence: null,
+		status: 'active',
+		renewsIn: 19 * 365,
+		termDays: 22 * 365,
+		fixedTerm: true
+	},
+	{
 		id: 'demo-gadget',
 		type: 'gadget',
 		provider: 'Pocketguard',
@@ -112,6 +154,16 @@ const SEEDS: Seed[] = [
 		excessPence: 5000,
 		status: 'draft',
 		renewsIn: 27,
+		documentId: SAMPLE_DOC,
+		sources: {
+			provider: { page: 1, snippet: 'Pocketguard Gadget Insurance' },
+			policyNumber: { page: 1, snippet: 'PG-77-3301' },
+			insuredItem: { page: 1, snippet: 'Phone, 256 GB' },
+			premiumPence: { page: 1, snippet: '8.99 per month' },
+			excessPence: { page: 1, snippet: 'Excess: 50.00' },
+			startDate: { page: 1, snippet: '01 January 2026' },
+			renewalDate: { page: 1, snippet: '01 January 2027' }
+		},
 		confidence: {
 			type: 0.96,
 			provider: 0.91,
@@ -152,12 +204,28 @@ const CONFIRMED: Record<PolicyField, number> = {
 	excessPence: 0.92
 };
 
-const isPdf = (f: File) => f.type === 'application/pdf' || /\.pdf$/i.test(f.name);
-
 /** In-memory sample data for designing and evaluating the UI. State lasts for the session. */
 export class DemoBackend implements Backend {
 	private readonly policies: Policy[];
-	private readonly docs = new Map<string, DocumentInfo>();
+	private readonly docs = new Map<string, DocumentInfo>([
+		[
+			SAMPLE_DOC,
+			{
+				id: SAMPLE_DOC,
+				filename: 'pocketguard-schedule.pdf',
+				status: 'parsed',
+				error: null,
+				pageCount: 1,
+				policyId: 'demo-gadget',
+				createdAt: new Date().toISOString(),
+				kind: 'pdf',
+				parentId: null,
+				hasPreview: true,
+				children: [],
+				skippedAttachments: null
+			}
+		]
+	]);
 	private readonly seen = new Map<string, string>();
 	private seq = 0;
 
@@ -170,7 +238,7 @@ export class DemoBackend implements Backend {
 			renewalDate: fixedTerm ? null : isoOffset(now, renewsIn),
 			endDate: fixedTerm ? isoOffset(now, renewsIn) : null,
 			startDate: isoOffset(now, renewsIn - termDays),
-			documentId: null,
+			documentId: p.documentId ?? null,
 			confidence: p.confidence ?? { ...CONFIRMED }
 		}));
 	}
@@ -214,7 +282,26 @@ export class DemoBackend implements Backend {
 		if (i >= 0) this.policies.splice(i, 1);
 	}
 
-	/** Simulates upload then parsing: each new PDF becomes a draft policy after `parseDelayMs`. */
+	private newDoc(filename: string, kind: DocumentKind, parentId: string | null = null) {
+		const doc: DocumentInfo = {
+			id: `demo-doc-${++this.seq}`,
+			filename,
+			status: 'processing',
+			error: null,
+			pageCount: null,
+			policyId: null,
+			createdAt: new Date().toISOString(),
+			kind,
+			parentId,
+			hasPreview: kind === 'pdf' || kind === 'image',
+			children: [],
+			skippedAttachments: kind === 'email' ? 0 : null
+		};
+		this.docs.set(doc.id, doc);
+		return doc;
+	}
+
+	/** Simulates upload then parsing: each new file becomes a draft policy after `parseDelayMs`. */
 	async uploadDocuments(files: File[]): Promise<UploadResult[]> {
 		await Promise.resolve();
 		return files.map((f) => {
@@ -222,26 +309,30 @@ export class DemoBackend implements Backend {
 			const existing = this.seen.get(key);
 			if (existing) {
 				const d = this.docs.get(existing)!;
-				return { id: d.id, filename: d.filename, status: d.status, duplicate: true };
+				return { id: d.id, filename: d.filename, status: d.status, duplicate: true, kind: d.kind };
 			}
-			const id = `demo-doc-${++this.seq}`;
-			const doc: DocumentInfo = {
-				id,
-				filename: f.name,
-				status: isPdf(f) ? 'processing' : 'failed',
-				error: isPdf(f) ? null : 'Only PDF files are supported for now.',
-				pageCount: null,
-				policyId: null,
-				createdAt: new Date().toISOString()
-			};
-			this.docs.set(id, doc);
-			this.seen.set(key, id);
-			if (isPdf(f)) setTimeout(() => this.parse(doc), this.parseDelayMs);
-			return { id, filename: f.name, status: doc.status, duplicate: false };
+			const kind = fileKind(f);
+			const doc = this.newDoc(f.name, kind ?? 'pdf');
+			if (!kind) Object.assign(doc, { status: 'failed', error: 'Unsupported file type.' });
+			this.seen.set(key, doc.id);
+			if (kind === 'email') setTimeout(() => this.split(doc), this.parseDelayMs);
+			else if (kind) setTimeout(() => this.parse(doc), this.parseDelayMs);
+			return { id: doc.id, filename: f.name, status: doc.status, duplicate: false, kind: doc.kind };
 		});
 	}
 
+	/** An email becomes an attachment child, and a body child. */
+	private split(parent: DocumentInfo) {
+		const att = this.newDoc('renewal-letter.pdf', 'pdf', parent.id);
+		const body = this.newDoc('Email body', 'email_body', parent.id);
+		parent.status = 'split';
+		parent.skippedAttachments = 1;
+		setTimeout(() => this.parse(att), this.parseDelayMs);
+		setTimeout(() => this.parse(body), this.parseDelayMs * 1.5);
+	}
+
 	private parse(doc: DocumentInfo) {
+		const isBody = doc.kind === 'email_body';
 		const policy: Policy = {
 			id: `demo-policy-${doc.id}`,
 			type: 'other',
@@ -264,15 +355,49 @@ export class DemoBackend implements Backend {
 				frequency: 0.8,
 				startDate: 0.88,
 				renewalDate: 0.66
-			}
+			},
+			sources: isBody
+				? {
+						provider: { page: 1, snippet: 'Willowmere Insurance' },
+						policyNumber: { page: 1, snippet: 'WM-EML-3321' }
+					}
+				: {
+						policyNumber: { page: 1, snippet: 'PG-77-3301' },
+						startDate: { page: 1, snippet: '01 January 2026' },
+						renewalDate: { page: 1, snippet: '01 January 2027' }
+					}
 		};
 		this.policies.push(policy);
-		Object.assign(doc, { status: 'parsed', pageCount: 2, policyId: policy.id });
+		Object.assign(doc, { status: 'parsed', pageCount: isBody ? null : 1, policyId: policy.id });
 	}
 
 	getDocument(id: string): Promise<DocumentInfo> {
 		const d = this.docs.get(id);
-		return d ? Promise.resolve({ ...d }) : Promise.reject(new Error('Document not found'));
+		if (!d) return Promise.reject(new Error('Document not found'));
+		const children = [...this.docs.values()]
+			.filter((c) => c.parentId === id)
+			.map((c) => ({
+				id: c.id,
+				filename: c.filename,
+				kind: c.kind,
+				status: c.status,
+				policyId: c.policyId,
+				duplicate: false
+			}));
+		return Promise.resolve({ ...d, children });
+	}
+
+	async getDocumentPreview(id: string): Promise<ArrayBuffer> {
+		if (!this.docs.get(id)?.hasPreview) throw new ApiError(404, 'No preview');
+		const res = await fetch(SAMPLE_PDF_URL);
+		if (!res.ok) throw new ApiError(res.status, 'Sample preview unavailable');
+		return res.arrayBuffer();
+	}
+
+	getDocumentText(id: string): Promise<string> {
+		return this.docs.get(id)?.kind === 'email_body'
+			? Promise.resolve(SAMPLE_EMAIL_TEXT)
+			: Promise.reject(new ApiError(404, 'No text'));
 	}
 
 	documentFileUrl(): null {

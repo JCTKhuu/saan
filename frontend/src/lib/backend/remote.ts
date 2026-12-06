@@ -51,7 +51,7 @@ export function mapValidationErrors(body: unknown): FieldErrors {
 // Statuses whose server `detail` is shown to the user, with fallbacks.
 const DETAIL_ERRORS: Record<number, string> = {
 	413: 'File too large',
-	415: 'Only PDF files are supported',
+	415: 'Unsupported file type',
 	503: 'The server is temporarily unavailable'
 };
 
@@ -155,6 +155,15 @@ export class RemoteBackend implements Backend {
 
 	getDocument(id: string) {
 		return this.json<DocumentInfo>(`/documents/${encodeURIComponent(id)}`);
+	}
+
+	async getDocumentPreview(id: string): Promise<ArrayBuffer> {
+		return (await this.send(`/documents/${encodeURIComponent(id)}/preview`)).arrayBuffer();
+	}
+
+	async getDocumentText(id: string): Promise<string> {
+		const { text } = await this.json<{ text: string }>(`/documents/${encodeURIComponent(id)}/text`);
+		return text;
 	}
 
 	documentFileUrl(id: string): string {

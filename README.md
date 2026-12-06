@@ -48,3 +48,8 @@ backend/   FastAPI app (saan/), migrations/, tests/, Dockerfile
 frontend/  web UI + Caddy Dockerfile
 deploy/    compose.yml, backup notes
 ```
+
+## Licences
+
+- OCR uses `ocrmypdf`, which calls Ghostscript (AGPL) as a separate system binary installed only in the worker image; Saan does not link it.
+- HEIC support uses `pillow-heif`, whose wheels bundle the LGPL libheif and libde265.

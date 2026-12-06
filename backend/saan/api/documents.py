@@ -4,6 +4,7 @@ from typing import Annotated
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException, Response, UploadFile
+from fastapi.responses import JSONResponse
 from sqlalchemy.exc import IntegrityError
 
 from saan.api.deps import (
@@ -13,37 +14,41 @@ from saan.api.deps import (
     get_settings_dep,
     get_store,
 )
-from saan.api.schemas import DocumentOut, UploadResult
+from saan.api.schemas import ChildOut, DocumentOut, UploadResult
 from saan.config import Settings
-from saan.models import Document
+from saan.extract.sniff import detect_kind
+from saan.files import clean_filename, content_type_for
+from saan.models import Document, DocumentKind
 from saan.repos import DocumentRepository
 from saan.storage import BlobStore
 
 router = APIRouter(prefix="/documents", tags=["documents"])
 
 MAX_FILES = 10
-PDF_MAGIC = b"%PDF-"
 
 Repo = Annotated[DocumentRepository, Depends(get_documents_repo)]
 
 
-def clean_filename(name: str | None) -> str:
-    base = (name or "").replace("\\", "/").rsplit("/", 1)[-1]
-    base = "".join(c for c in base if c.isprintable()).strip()
-    return base[:255] or "document.pdf"
+SNIFF_BYTES = 4096
+_KIND_MAP = {
+    "pdf": DocumentKind.pdf,
+    "image": DocumentKind.image,
+    "eml": DocumentKind.email,
+    "msg": DocumentKind.email,
+}
 
 
-async def read_pdf(file: UploadFile, max_bytes: int) -> bytes:
-    """Read an upload, enforcing the PDF magic (415) and size limit (413)."""
-    head = await file.read(len(PDF_MAGIC))
-    if not head.startswith(PDF_MAGIC):
-        raise HTTPException(415, f"{clean_filename(file.filename)}: not a PDF")
+async def read_upload(file: UploadFile, max_bytes: int) -> tuple[DocumentKind, str, bytes]:
+    """Read an upload: sniff its kind (415) and enforce the size limit (413)."""
+    name = clean_filename(file.filename)
+    head = await file.read(SNIFF_BYTES)
+    sniffed = detect_kind(head, name, file.content_type)
+    if sniffed is None:
+        raise HTTPException(415, f"{name}: unsupported file type")
     data = head + await file.read(max_bytes - len(head) + 1)
     if len(data) > max_bytes:
-        raise HTTPException(
-            413, f"{clean_filename(file.filename)}: exceeds {max_bytes // (1024 * 1024)} MB limit"
-        )
-    return data
+        raise HTTPException(413, f"{name}: exceeds {max_bytes // (1024 * 1024)} MB limit")
+    return _KIND_MAP[sniffed], content_type_for(sniffed, head), data
 
 
 @router.post("", status_code=201, response_model=list[UploadResult])
@@ -57,13 +62,13 @@ async def upload_documents(
     if not 1 <= len(files) <= MAX_FILES:
         raise HTTPException(422, f"Upload 1 to {MAX_FILES} files")
     max_bytes = settings.max_upload_mb * 1024 * 1024
-    payloads = [(clean_filename(f.filename), await read_pdf(f, max_bytes)) for f in files]
+    payloads = [(clean_filename(f.filename), *await read_upload(f, max_bytes)) for f in files]
 
     results: list[UploadResult] = []
     to_enqueue: list[uuid.UUID] = []
     # Plain values only: ORM objects expire after a rollback.
     seen: dict[str, UploadResult] = {}
-    for filename, data in payloads:
+    for filename, kind, content_type, data in payloads:
         digest = hashlib.sha256(data).hexdigest()
         if digest in seen:
             results.append(seen[digest].model_copy(update={"duplicate": True}))
@@ -72,7 +77,13 @@ async def upload_documents(
         if existing is None:
             store.put(data)
             try:
-                doc = await repo.create(filename=filename, size_bytes=len(data), sha256=digest)
+                doc = await repo.create(
+                    filename=filename,
+                    size_bytes=len(data),
+                    sha256=digest,
+                    kind=kind,
+                    content_type=content_type,
+                )
                 await repo.commit()
             except IntegrityError:
                 # Concurrent identical upload won the race.
@@ -83,7 +94,11 @@ async def upload_documents(
             else:
                 to_enqueue.append(doc.id)
                 res = UploadResult(
-                    id=doc.id, filename=doc.filename, status=doc.status, duplicate=False
+                    id=doc.id,
+                    filename=doc.filename,
+                    kind=doc.kind,
+                    status=doc.status,
+                    duplicate=False,
                 )
                 seen[digest] = res
                 results.append(res)
@@ -93,7 +108,11 @@ async def upload_documents(
             await repo.commit()
             to_enqueue.append(existing.id)
         res = UploadResult(
-            id=existing.id, filename=existing.filename, status=existing.status, duplicate=True
+            id=existing.id,
+            filename=existing.filename,
+            kind=existing.kind,
+            status=existing.status,
+            duplicate=True,
         )
         seen[digest] = res
         results.append(res)
@@ -112,15 +131,69 @@ async def _get_or_404(repo: DocumentRepository, document_id: uuid.UUID) -> Docum
 @router.get("/{document_id}", response_model=DocumentOut)
 async def get_document(document_id: uuid.UUID, repo: Repo) -> DocumentOut:
     doc = await _get_or_404(repo, document_id)
+    children: list[ChildOut] = []
+    if doc.kind == DocumentKind.email:
+        info = doc.split_info or {}
+        for child in await repo.children(doc.id):
+            children.append(await _child_out(repo, child, duplicate=False))
+        for dup in info.get("duplicates", []):
+            existing = await repo.get(uuid.UUID(dup["id"]))
+            if existing is not None:
+                children.append(await _child_out(repo, existing, duplicate=True))
     return DocumentOut(
         id=doc.id,
         filename=doc.filename,
+        kind=doc.kind,
+        parent_id=doc.parent_id,
+        has_preview=doc.preview_sha256 is not None,
+        children=children,
+        skipped_attachments=doc.skipped_attachments,
         status=doc.status,
         error=doc.error,
         page_count=doc.page_count,
         policy_id=await repo.policy_id_for(doc.id),
         created_at=doc.created_at,
     )
+
+
+async def _child_out(repo: DocumentRepository, child: Document, *, duplicate: bool) -> ChildOut:
+    return ChildOut(
+        id=child.id,
+        filename=child.filename,
+        kind=child.kind,
+        status=child.status,
+        policy_id=await repo.policy_id_for(child.id),
+        duplicate=duplicate,
+    )
+
+
+_SAFE_HEADERS = {"X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-store"}
+
+
+@router.get("/{document_id}/preview")
+async def preview_document(
+    document_id: uuid.UUID, repo: Repo, store: Annotated[BlobStore, Depends(get_store)]
+) -> Response:
+    doc = await _get_or_404(repo, document_id)
+    if doc.preview_sha256 is None:
+        raise HTTPException(404, "No preview")
+    try:
+        data = store.get(doc.preview_sha256)
+    except FileNotFoundError:
+        raise HTTPException(404, "No preview") from None
+    return Response(
+        data,
+        media_type="application/pdf",
+        headers={"Content-Disposition": 'attachment; filename="preview.pdf"', **_SAFE_HEADERS},
+    )
+
+
+@router.get("/{document_id}/text")
+async def document_text(document_id: uuid.UUID, repo: Repo) -> JSONResponse:
+    doc = await _get_or_404(repo, document_id)
+    if doc.kind != DocumentKind.email_body or doc.body_text is None:
+        raise HTTPException(404, "No text")
+    return JSONResponse({"text": doc.body_text}, headers=_SAFE_HEADERS)
 
 
 @router.get("/{document_id}/file")
@@ -140,7 +213,6 @@ async def download_document(
             "Content-Disposition": (
                 f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(doc.filename)}"
             ),
-            "X-Content-Type-Options": "nosniff",
-            "Cache-Control": "private, no-store",
+            **_SAFE_HEADERS,
         },
     )

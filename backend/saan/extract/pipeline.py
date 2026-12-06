@@ -23,6 +23,7 @@ __all__ = [
     "PdfTooLongError",
     "PipelineResult",
     "extract_pdf",
+    "extract_text",
 ]
 
 MAX_PAGES = 50
@@ -84,4 +85,15 @@ def extract_pdf(path: Path) -> PipelineResult:
         page_count=page_count,
         text_chars=sum(len(p) for p in pages),
         used_ocr=used_ocr,
+    )
+
+
+def extract_text(pages: list[str]) -> PipelineResult:
+    """Extract from already-available text (e.g. an email body); never OCRs."""
+    result = RulesExtractor().extract_pages(pages)
+    return PipelineResult(
+        result=result,
+        page_count=len(pages),
+        text_chars=sum(len(p) for p in pages),
+        used_ocr=False,
     )

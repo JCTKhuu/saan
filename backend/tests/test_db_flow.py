@@ -102,7 +102,7 @@ async def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[
     async def enqueue(doc_id: uuid.UUID) -> None:
         # The real task re-raises unexpected errors for Procrastinate to retry.
         with contextlib.suppress(Exception):
-            await tasks.run_parse(doc_id, factory, store)
+            await tasks.run_parse(doc_id, factory, store, enqueue)
 
     app.state.session_factory = factory
     app.state.store = store
@@ -268,3 +268,143 @@ async def test_term_policy_with_end_date_and_missing_premium(env: Env) -> None:
     assert [e["loc"] for e in r.json()["detail"]] == [["body", "premiumPence"]]
     await env.client.patch(f"/api/policies/{pid}", json={"premiumPence": 2500})
     assert (await env.client.post(f"/api/policies/{pid}/confirm")).status_code == 200
+
+
+def _eml_parts(n: int = 2, body: str = "Your premium is £10") -> Any:
+    from types import SimpleNamespace
+
+    atts = [
+        SimpleNamespace(filename=f"a{i}.pdf", data=b"%PDF-1.7 att" + bytes([i]), kind="pdf")
+        for i in range(n)
+    ]
+    return SimpleNamespace(
+        subject="Policy docs",
+        sent_at=None,
+        sender=None,
+        body_text=body,
+        attachments=atts,
+        skipped=1,
+    )
+
+
+EML = b"From: a@example.test\r\nSubject: Policy\r\nMIME-Version: 1.0\r\n\r\nhi"
+
+
+async def _upload_eml(c: httpx.AsyncClient) -> dict[str, Any]:
+    r = await c.post("/api/documents", files=[("files", ("m.eml", EML, "message/rfc822"))])
+    assert r.status_code == 201, r.text
+    item: dict[str, Any] = r.json()[0]
+    return item
+
+
+async def test_email_splits_into_children(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(tasks, "split_email", lambda data, kind, **kw: _eml_parts())
+    monkeypatch.setattr(
+        tasks,
+        "extract_text",
+        lambda pages: PipelineResult(
+            ExtractionResult("rules", "1", [ExtractedField("provider", "Acme", 0.8, 1, "Acme")]),
+            page_count=1,
+            text_chars=5,
+            used_ocr=False,
+        ),
+    )
+    mail = await _upload_eml(env.client)
+    d = (await env.client.get(f"/api/documents/{mail['id']}")).json()
+    assert d["kind"] == "email"
+    assert d["status"] == "split"
+    assert d["skippedAttachments"] == 1
+    assert len(d["children"]) == 2  # two attachments; no body draft alongside them
+    assert {c["kind"] for c in d["children"]} == {"pdf"}
+    assert all(c["status"] == "parsed" and c["policyId"] for c in d["children"])
+    assert not any(c["duplicate"] for c in d["children"])
+    att = d["children"][0]
+    assert (await env.client.get(f"/api/documents/{att['id']}/preview")).status_code == 200
+    kid = (await env.client.get(f"/api/documents/{att['id']}")).json()
+    assert kid["parentId"] == mail["id"]
+
+    # Another account can't see any of it.
+    env.account["id"] = env.other_account
+    for doc_id in (mail["id"], att["id"]):
+        assert (await env.client.get(f"/api/documents/{doc_id}")).status_code == 404
+    assert (await env.client.get(f"/api/documents/{att['id']}/preview")).status_code == 404
+
+
+async def test_body_only_email_creates_body_draft(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(tasks, "split_email", lambda data, kind, **kw: _eml_parts(0))
+    monkeypatch.setattr(
+        tasks,
+        "extract_text",
+        lambda pages: PipelineResult(
+            ExtractionResult("rules", "1", [ExtractedField("provider", "Acme", 0.8, 1, "Acme")]),
+            page_count=1,
+            text_chars=5,
+            used_ocr=False,
+        ),
+    )
+    mail = await _upload_eml(env.client)
+    d = (await env.client.get(f"/api/documents/{mail['id']}")).json()
+    [body] = d["children"]
+    assert body["kind"] == "email_body"
+    assert body["status"] == "parsed"
+    text = await env.client.get(f"/api/documents/{body['id']}/text")
+    assert text.json() == {"text": "Your premium is £10"}
+    p = (await env.client.get(f"/api/policies/{body['policyId']}")).json()
+    assert p["sources"]["provider"] == {"page": 1, "snippet": "Acme"}
+    env.account["id"] = env.other_account
+    assert (await env.client.get(f"/api/documents/{body['id']}/text")).status_code == 404
+
+
+async def test_email_attachment_dedupes_against_existing(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    existing = await _upload(env.client, b"%PDF-1.7 att" + bytes([0]))
+    monkeypatch.setattr(
+        tasks, "split_email", lambda data, kind, **kw: _eml_parts(2, "no signals here")
+    )
+    mail = await _upload_eml(env.client)
+    d = (await env.client.get(f"/api/documents/{mail['id']}")).json()
+    assert len(d["children"]) == 2
+    dup = next(c for c in d["children"] if c["duplicate"])
+    assert dup["id"] == existing["id"]
+    assert len(d["children"]) == 2
+    assert len((await env.client.get("/api/policies")).json()) == 2
+
+
+async def test_image_job_stores_converted_preview(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(tasks, "image_to_pdf", lambda data: b"%PDF-converted")
+    jpeg = b"\xff\xd8\xff\xe0" + b"\x00" * 32
+    r = await env.client.post("/api/documents", files=[("files", ("p.jpg", jpeg, "image/jpeg"))])
+    doc = r.json()[0]
+    assert doc["kind"] == "image"
+    d = (await env.client.get(f"/api/documents/{doc['id']}")).json()
+    assert d["status"] == "parsed"
+    assert d["hasPreview"] is True
+    prev = await env.client.get(f"/api/documents/{doc['id']}/preview")
+    assert prev.content == b"%PDF-converted"
+
+
+async def test_migration_0005_down_up(env: Env) -> None:
+    from sqlalchemy import text as sql
+
+    doc = await _upload(env.client)
+    pid = (await env.client.get(f"/api/documents/{doc['id']}")).json()["policyId"]
+    await env.client.patch(f"/api/policies/{pid}", json={"type": "income_protection"})
+    factory = env.client._transport.app.state.session_factory  # type: ignore[attr-defined]
+    async with factory() as s:
+        await s.execute(sql("UPDATE document SET status = 'split'"))
+        await s.commit()
+    await asyncio.to_thread(alembic, "downgrade", "0004")
+    async with factory() as s:
+        assert (await s.scalar(sql("SELECT type::text FROM policy"))) == "other"
+        assert (await s.scalar(sql("SELECT status::text FROM document"))) == "parsed"
+    await asyncio.to_thread(alembic, "upgrade", "head")
+    async with factory() as s:
+        row = (
+            await s.execute(sql("SELECT kind::text, sha256 = preview_sha256 FROM document"))
+        ).one()
+        assert tuple(row) == ("pdf", True)

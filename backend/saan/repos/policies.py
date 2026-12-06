@@ -16,14 +16,20 @@ class PolicyRepository(TenantRepository[Policy]):
         result = await self.session.scalars(self.select_all().order_by(Policy.created_at.desc()))
         return list(result.all())
 
-    async def confidence_by_document(
+    async def field_meta_by_document(
         self, document_ids: list[uuid.UUID]
-    ) -> dict[uuid.UUID, dict[str, float]]:
-        """snake_case field name -> confidence, per document."""
+    ) -> dict[uuid.UUID, dict[str, tuple[float, int | None, str | None]]]:
+        """snake_case field -> (confidence, page, snippet), per document."""
         if not document_ids:
             return {}
         rows = await self.session.execute(
-            select(Extraction.document_id, ExtractedField.name, ExtractedField.confidence)
+            select(
+                Extraction.document_id,
+                ExtractedField.name,
+                ExtractedField.confidence,
+                ExtractedField.page,
+                ExtractedField.snippet,
+            )
             .join(ExtractedField, ExtractedField.extraction_id == Extraction.id)
             .where(
                 Extraction.account_id == self.account_id,
@@ -32,9 +38,9 @@ class PolicyRepository(TenantRepository[Policy]):
                 ExtractedField.deleted_at.is_(None),
             )
         )
-        out: dict[uuid.UUID, dict[str, float]] = {}
-        for doc_id, name, conf in rows:
-            out.setdefault(doc_id, {})[name] = conf
+        out: dict[uuid.UUID, dict[str, tuple[float, int | None, str | None]]] = {}
+        for doc_id, name, conf, page, snippet in rows:
+            out.setdefault(doc_id, {})[name] = (conf, page, snippet)
         return out
 
     async def extracted_values(self, document_id: uuid.UUID) -> tuple[str | None, dict[str, str]]:

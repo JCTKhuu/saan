@@ -1,10 +1,11 @@
 """Pure mapping of extraction output to draft Policy column values."""
 
+import re
 from datetime import date
 from typing import Any
 
 from saan.extract.base import ExtractionResult
-from saan.extract.errors import EncryptedPdfError, InvalidPdfError, PdfTooLongError
+from saan.extract.errors import ExtractionError
 from saan.models import Frequency, PolicyType
 
 _MAX_INT = 2_000_000_000
@@ -53,16 +54,17 @@ def draft_policy_values(result: ExtractionResult) -> dict[str, Any]:
     }
 
 
-_MESSAGES: tuple[tuple[type[Exception], str], ...] = (
-    (EncryptedPdfError, "This PDF is password protected"),
-    (PdfTooLongError, "This PDF has too many pages"),
-    (InvalidPdfError, "This file is not a readable PDF"),
-)
+_AMOUNT = re.compile(r"£\s?\d")
+_KEYWORD = re.compile(r"\b(?:policy|insur\w*|premium|renewal|cover)\b", re.IGNORECASE)
+
+
+def has_policy_signals(text: str) -> bool:
+    """True if text has both a £ amount and an insurance keyword."""
+    return _AMOUNT.search(text) is not None and _KEYWORD.search(text) is not None
 
 
 def user_error_message(exc: Exception) -> str:
     """Fixed user-facing text; never exposes raw exception text."""
-    for cls, msg in _MESSAGES:
-        if isinstance(exc, cls):
-            return msg
+    if isinstance(exc, ExtractionError):
+        return exc.user_message
     return "Processing failed"

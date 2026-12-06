@@ -91,6 +91,30 @@ describe('RemoteBackend', () => {
 		expect(body.getAll('files').map((x) => (x as File).name)).toEqual(['a.pdf', 'b.pdf']);
 	});
 
+	it('getDocumentPreview returns the bytes from /preview', async () => {
+		const buf = new ArrayBuffer(4);
+		const f = vi.fn().mockResolvedValue({ ok: true, status: 200, arrayBuffer: () => buf });
+		vi.stubGlobal('fetch', f);
+		expect(await new RemoteBackend('').getDocumentPreview('d 1')).toBe(buf);
+		expect(f.mock.calls[0][0]).toBe('/api/documents/d%201/preview');
+	});
+
+	it('getDocumentPreview rejects with ApiError 404 when there is no preview', async () => {
+		vi.stubGlobal('fetch', respond(404));
+		const err = await new RemoteBackend('').getDocumentPreview('d1').catch((e: unknown) => e);
+		expect(err).toBeInstanceOf(ApiError);
+		expect((err as ApiError).status).toBe(404);
+	});
+
+	it('getDocumentText unwraps {text}', async () => {
+		const f = respond(200, { text: 'Hello' });
+		vi.stubGlobal('fetch', f);
+		expect(await new RemoteBackend('').getDocumentText('d1')).toBe('Hello');
+		expect(f.mock.calls[0][0]).toBe('/api/documents/d1/text');
+		vi.stubGlobal('fetch', respond(404));
+		await expect(new RemoteBackend('').getDocumentText('d1')).rejects.toBeInstanceOf(ApiError);
+	});
+
 	it('builds the document file URL', () => {
 		expect(new RemoteBackend('https://h/').documentFileUrl('d1')).toBe(
 			'https://h/api/documents/d1/file'
@@ -133,7 +157,7 @@ describe('RemoteBackend', () => {
 		[413, { detail: 'schedule.pdf exceeds 20 MB' }, 'schedule.pdf exceeds 20 MB'],
 		[413, undefined, 'File too large'],
 		[415, { detail: 'Not a PDF' }, 'Not a PDF'],
-		[415, { detail: [{ msg: 'x' }] }, 'Only PDF files are supported'],
+		[415, { detail: [{ msg: 'x' }] }, 'Unsupported file type'],
 		[503, { detail: 'Database unavailable' }, 'Database unavailable'],
 		[503, undefined, 'The server is temporarily unavailable']
 	])('surfaces upload %i detail or a fallback', async (status, body, message) => {
@@ -278,13 +302,19 @@ describe('config persistence', () => {
 		expect(getBackend()).not.toBe(a);
 	});
 
-	it.each([
-		{ mode: 'remote', baseUrl: 'https://home.example.com' },
-		{ mode: 'demo' },
-		{ mode: 'local' }
-	] as const)('round-trips $mode', (config) => {
-		vi.stubGlobal('localStorage', memoryStorage());
-		saveConfig(config);
-		expect(loadConfig()).toEqual(config);
+	it.each([{ mode: 'remote', baseUrl: 'https://home.example.com' }, { mode: 'demo' }] as const)(
+		'round-trips $mode',
+		(config) => {
+			vi.stubGlobal('localStorage', memoryStorage());
+			saveConfig(config);
+			expect(loadConfig()).toEqual(config);
+		}
+	);
+
+	it('falls back to the default when the stored mode is hidden local', () => {
+		const s = memoryStorage();
+		s.setItem('saan.backend', JSON.stringify({ mode: 'local' }));
+		vi.stubGlobal('localStorage', s);
+		expect(loadConfig()).toEqual(REMOTE);
 	});
 });

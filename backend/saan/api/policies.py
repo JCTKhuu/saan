@@ -21,18 +21,28 @@ async def _get_or_404(repo: PolicyRepository, policy_id: uuid.UUID) -> Policy:
     return policy
 
 
+def _split(
+    meta: dict[str, tuple[float, int | None, str | None]] | None,
+) -> tuple[dict[str, float], dict[str, tuple[int | None, str | None]]]:
+    meta = meta or {}
+    return {k: v[0] for k, v in meta.items()}, {k: (v[1], v[2]) for k, v in meta.items()}
+
+
 async def _out(repo: PolicyRepository, policy: Policy) -> PolicyOut:
-    conf: dict[str, float] = {}
+    meta = None
     if policy.document_id:
-        conf = (await repo.confidence_by_document([policy.document_id])).get(policy.document_id, {})
-    return PolicyOut.from_model(policy, conf)
+        meta = (await repo.field_meta_by_document([policy.document_id])).get(policy.document_id)
+    return PolicyOut.from_model(policy, *_split(meta))
 
 
 @router.get("", response_model=list[PolicyOut])
 async def list_policies(repo: Repo) -> list[PolicyOut]:
     policies = await repo.list_newest_first()
-    conf = await repo.confidence_by_document([p.document_id for p in policies if p.document_id])
-    return [PolicyOut.from_model(p, conf.get(p.document_id or uuid.UUID(int=0))) for p in policies]
+    meta = await repo.field_meta_by_document([p.document_id for p in policies if p.document_id])
+    return [
+        PolicyOut.from_model(p, *_split(meta.get(p.document_id) if p.document_id else None))
+        for p in policies
+    ]
 
 
 @router.get("/{policy_id}", response_model=PolicyOut)

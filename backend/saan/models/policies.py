@@ -16,6 +16,8 @@ class PolicyType(enum.StrEnum):
     travel = "travel"
     life = "life"
     gadget = "gadget"
+    critical_illness = "critical_illness"
+    income_protection = "income_protection"
     other = "other"
 
 

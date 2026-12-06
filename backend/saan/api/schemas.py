@@ -5,7 +5,7 @@ from typing import Any, Self
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from pydantic.alias_generators import to_camel
 
-from saan.models import DocumentStatus, Frequency, Policy, PolicyStatus, PolicyType
+from saan.models import DocumentKind, DocumentStatus, Frequency, Policy, PolicyStatus, PolicyType
 
 # Fields that may be edited via PATCH (also those compared for corrections).
 EDITABLE_FIELDS = (
@@ -30,18 +30,38 @@ class CamelModel(BaseModel):
 class UploadResult(CamelModel):
     id: uuid.UUID
     filename: str
+    kind: DocumentKind
     status: DocumentStatus
+    duplicate: bool
+
+
+class ChildOut(CamelModel):
+    id: uuid.UUID
+    filename: str
+    kind: DocumentKind
+    status: DocumentStatus
+    policy_id: uuid.UUID | None
     duplicate: bool
 
 
 class DocumentOut(CamelModel):
     id: uuid.UUID
     filename: str
+    kind: DocumentKind
+    parent_id: uuid.UUID | None
+    has_preview: bool
+    children: list[ChildOut]
+    skipped_attachments: int | None
     status: DocumentStatus
     error: str | None
     page_count: int | None
     policy_id: uuid.UUID | None
     created_at: datetime
+
+
+class SourceOut(CamelModel):
+    page: int | None
+    snippet: str | None
 
 
 class PolicyOut(CamelModel):
@@ -59,9 +79,15 @@ class PolicyOut(CamelModel):
     excess_pence: int | None
     status: PolicyStatus
     confidence: dict[str, float] = {}
+    sources: dict[str, SourceOut] = {}
 
     @classmethod
-    def from_model(cls, p: Policy, confidence: dict[str, float] | None = None) -> Self:
+    def from_model(
+        cls,
+        p: Policy,
+        confidence: dict[str, float] | None = None,
+        sources: dict[str, tuple[int | None, str | None]] | None = None,
+    ) -> Self:
         return cls(
             id=p.id,
             document_id=p.document_id,
@@ -77,6 +103,10 @@ class PolicyOut(CamelModel):
             excess_pence=p.excess_pence,
             status=p.status,
             confidence={to_camel(k): v for k, v in (confidence or {}).items()},
+            sources={
+                to_camel(k): SourceOut(page=pg, snippet=sn)
+                for k, (pg, sn) in (sources or {}).items()
+            },
         )
 
 

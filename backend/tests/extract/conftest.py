@@ -197,6 +197,74 @@ def life_term_pdf(tmp_path: Path) -> Path:
     )
 
 
+def _protection_pdf(path: Path, lines: list[str]) -> Path:
+    return write_pdf(path, [lines], size=10)
+
+
+@pytest.fixture
+def cic_pdf(tmp_path: Path) -> Path:
+    return _protection_pdf(
+        tmp_path / "cic.pdf",
+        [
+            "Your Brindlewick Protection",
+            "Critical Illness Cover Schedule",
+            "Your policy number BW5520193",
+            "Start date 01 June 2024",
+            "Policy term 20 Years",
+            "End date 31 May 2044",
+            "£31.60",
+            "Total monthly premium",
+            "Main cover provided",
+            "Critical Illness Cover",
+            "Cover provided",
+            "£75,000.00",
+            "Sum assured",
+            "Brindlewick Assurance Limited is authorised by the Example Regulator.",
+        ],
+    )
+
+
+@pytest.fixture
+def ip_pdf(tmp_path: Path) -> Path:
+    return _protection_pdf(
+        tmp_path / "ip.pdf",
+        [
+            "Income Protection Policy Schedule",
+            "Insurer: Cobbleford Protect Ltd",
+            "Policy number: CP-884201",
+            "Start date: 10 January 2025",
+            "Policy term: 25 years",
+            "End date: 09 January 2050",
+            "Monthly benefit £1,850",
+            "Deferred period 13 weeks",
+            "Monthly premium £42.75",
+        ],
+    )
+
+
+@pytest.fixture
+def combined_pdf(tmp_path: Path) -> Path:
+    return _protection_pdf(
+        tmp_path / "combined.pdf",
+        [
+            "Your Ashgrove Family Protection",
+            "Policy Schedule",
+            "Your policy number AG77310045",
+            "Start date 20 February 2025",
+            "Policy term 30 Years",
+            "End date 19 February 2055",
+            "£58.20",
+            "Total monthly premium",
+            "Main cover provided",
+            "Level Life and Critical Illness Cover",
+            "Cover provided",
+            "£150,000.00",
+            "Sum assured",
+            "Ashgrove Assurance Ltd, authorised by the Example Regulator.",
+        ],
+    )
+
+
 @pytest.fixture
 def scanned_pdf(tmp_path: Path) -> Path:
     """Image-only PDF: no text layer."""

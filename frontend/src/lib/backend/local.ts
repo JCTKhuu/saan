@@ -13,4 +13,6 @@ export class LocalBackend implements Backend {
 	uploadDocuments = no;
 	getDocument = no;
 	documentFileUrl = () => null;
+	getDocumentPreview = no;
+	getDocumentText = no;
 }

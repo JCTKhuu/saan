@@ -216,3 +216,51 @@ def test_annual_end_date_still_renewal_and_end_date() -> None:
 def test_weak_matches_never_high_confidence() -> None:
     f = fields(RulesExtractor().extract("Vehicle vehicle vehicle vehicle vehicle vehicle vehicle"))
     assert f["type"][1] < 0.7
+
+
+def test_critical_illness(cic_pdf: Path) -> None:
+    f = fields(run(cic_pdf))
+    assert f["type"][0] == "critical_illness"
+    assert f["insured_item"][0] == "Critical Illness Cover, £75,000 sum assured"
+    assert f["end_date"][0] == "2044-05-31"
+    assert (f["premium_pence"][0], f["frequency"][0]) == ("3160", "monthly")
+    assert f["provider"][0] == "Brindlewick Assurance"
+    assert "renewal_date" not in f
+
+
+def test_income_protection(ip_pdf: Path) -> None:
+    f = fields(run(ip_pdf))
+    assert f["type"][0] == "income_protection"
+    assert (
+        f["insured_item"][0] == "Income Protection, £1,850/month benefit, 13-week deferred period"
+    )
+    assert f["end_date"][0] == "2050-01-09"
+    assert (f["premium_pence"][0], f["frequency"][0]) == ("4275", "monthly")  # not the benefit
+    assert "renewal_date" not in f
+
+
+def test_combined_life_and_cic_is_life(combined_pdf: Path) -> None:
+    f = fields(run(combined_pdf))
+    assert f["type"][0] == "life"
+    assert f["insured_item"][0] == "Level Life & Critical Illness Cover, £150,000"
+    assert f["end_date"][0] == "2055-02-19"
+    assert f["premium_pence"][0] == "5820"
+    assert "renewal_date" not in f
+
+
+def test_cic_main_cover_with_life_mention() -> None:
+    text = "Main cover provided\nCritical Illness Cover\nLife cover is not included."
+    assert fields(RulesExtractor().extract(text))["type"][0] == "critical_illness"
+
+
+@pytest.mark.parametrize(
+    ("text", "typ"),
+    [
+        ("Specified illness cover schedule", "critical_illness"),
+        ("CIC policy", "critical_illness"),
+        ("Replacement income plan, deferred period 4 weeks", "income_protection"),
+        ("IP cover schedule", "income_protection"),
+    ],
+)
+def test_new_type_keywords(text: str, typ: str) -> None:
+    assert fields(RulesExtractor().extract(text))["type"][0] == typ

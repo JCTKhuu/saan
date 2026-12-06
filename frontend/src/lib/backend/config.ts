@@ -15,7 +15,8 @@ export function loadConfig(): BackendConfig {
 		const raw = localStorage.getItem(KEY);
 		if (raw) {
 			const c = JSON.parse(raw) as Partial<BackendConfig>;
-			if (c.mode === 'local' || c.mode === 'demo') return { mode: c.mode };
+			// 'local' is hidden for now; fall back so no one is stuck on it.
+			if (c.mode === 'demo') return { mode: 'demo' };
 			if (c.mode === 'remote' && typeof c.baseUrl === 'string') {
 				return { mode: 'remote', baseUrl: c.baseUrl };
 			}
